@@ -20,6 +20,7 @@ import queue
 import re
 import secrets
 import sqlite3
+import ssl
 import tempfile
 import threading
 import time
@@ -8166,10 +8167,37 @@ def reverse_geocode_with_nominatim(latitude: float, longitude: float) -> dict:
     }
 
 
+_HTTPS_SSL_CONTEXT_LOCK = threading.Lock()
+_HTTPS_SSL_CONTEXT: ssl.SSLContext | None = None
+
+
+def build_https_ssl_context() -> ssl.SSLContext:
+    """构建带系统根证书及 certifi 权威根证书链的 HTTPS SSL 上下文。"""
+    global _HTTPS_SSL_CONTEXT
+    if _HTTPS_SSL_CONTEXT is not None:
+        return _HTTPS_SSL_CONTEXT
+    with _HTTPS_SSL_CONTEXT_LOCK:
+        if _HTTPS_SSL_CONTEXT is not None:
+            return _HTTPS_SSL_CONTEXT
+        context = ssl.create_default_context()
+        try:
+            import certifi
+
+            cafile = certifi.where()
+            if cafile and Path(cafile).is_file():
+                context.load_verify_locations(cafile=cafile)
+        except Exception:
+            pass
+        _HTTPS_SSL_CONTEXT = context
+        return context
+
+
 def urlopen_with_user_agent(url: str, timeout: int):
     from urllib.request import Request
 
     request = Request(url, headers={"User-Agent": "power-plan-local-web/1.0"})
+    if str(url or "").lower().startswith("https://"):
+        return urlopen(request, timeout=timeout, context=build_https_ssl_context())
     return urlopen(request, timeout=timeout)
 
 

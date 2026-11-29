@@ -8426,6 +8426,27 @@ class PowerPlanServerTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             server.resolve_static_path("/../README.md")
 
+    def test_urlopen_with_user_agent_passes_verified_ssl_context_for_https(self):
+        captured: dict[str, object] = {}
+
+        def fake_urlopen(request, timeout=None, context=None):
+            captured["url"] = request.full_url
+            captured["user_agent"] = request.get_header("User-agent")
+            captured["timeout"] = timeout
+            captured["context"] = context
+            return "ok"
+
+        with patch.object(server, "urlopen", side_effect=fake_urlopen):
+            result = server.urlopen_with_user_agent("https://power.larc.nasa.gov/api/temporal/hourly/point", timeout=30)
+
+        self.assertEqual(result, "ok")
+        self.assertEqual(captured["timeout"], 30)
+        self.assertEqual(captured["user_agent"], "power-plan-local-web/1.0")
+        ctx = captured["context"]
+        self.assertIsNotNone(ctx)
+        self.assertEqual(ctx.verify_mode, server.ssl.CERT_REQUIRED)
+        self.assertTrue(ctx.check_hostname)
+
 
 if __name__ == "__main__":
     unittest.main()

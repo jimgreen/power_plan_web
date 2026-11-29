@@ -1804,6 +1804,7 @@ body[data-home-theme] .optimization-logs {
 
 body .map-picker-modal,
 body[data-home-theme] .map-picker-modal {
+  z-index: 9880 !important;
   background: rgba(2, 6, 16, 0.62) !important;
   backdrop-filter: blur(4px);
 }

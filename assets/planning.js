@@ -3563,7 +3563,9 @@ function validateWeatherInputs(latitude, longitude, year) {
 function setWeatherImportStatus(message, level = "") {
   const host = document.getElementById("weatherImportStatus");
   if (!host) return;
-  host.textContent = message;
+  const text = String(message || "");
+  host.textContent = text;
+  host.title = text;
   host.classList.toggle("error", level === "error");
   host.classList.toggle("ok", level === "ok");
 }
