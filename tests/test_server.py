@@ -8447,6 +8447,39 @@ class PowerPlanServerTest(unittest.TestCase):
         self.assertEqual(ctx.verify_mode, server.ssl.CERT_REQUIRED)
         self.assertTrue(ctx.check_hostname)
 
+    def test_planning_preview_charts_render_y_axes(self):
+        script = (WEB_ROOT / "assets" / "planning.js").read_text(encoding="utf-8")
+        self.assertIn("function buildMultiSeriesYAxes(", script)
+        self.assertIn("function computeMultiAxisPadding(", script)
+        self.assertIn('class="chart-y-axes"', script)
+        self.assertIn("buildMultiSeriesYAxes(visibleSpecs, scalesByKey", script)
+
+    def test_sidebar_six_core_interactions_are_wired(self):
+        kit = (WEB_ROOT / "assets" / "ui-kit.js").read_text(encoding="utf-8")
+        theme_css = (WEB_ROOT / "assets" / "ui-theme.css").read_text(encoding="utf-8")
+        # ① 滑动指示器 ② 56px 折叠图标轨 ③ 手风琴 ④ 浮出式菜单 ⑤ 拖拽调宽 ⑥ 拖拽排序
+        for token in (
+            "attachSlidingIndicator",
+            "nav-indicator",
+            "has-rail-icons",
+            "is-rail-collapsed",
+            "nav-tree-acc-wrap",
+            "showSidebarFlyout",
+            "nav-tree-resizer",
+            "scheme-drag-handle",
+            "powerPlanSchemeOrder:v1",
+        ):
+            self.assertIn(token, kit)
+        for css_token in (
+            ".has-sliding-indicator > .nav-indicator",
+            ".has-rail-icons.is-sidebar-collapsed",
+            ".nav-tree-acc-wrap",
+            ".ui-sidebar-flyout",
+            ".nav-tree-resizer",
+            ".sortable-scheme-row.drop-before::before",
+        ):
+            self.assertIn(css_token, theme_css)
+
 
 if __name__ == "__main__":
     unittest.main()

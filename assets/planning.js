@@ -114,6 +114,8 @@ window.addEventListener("powerplan:themechange", () => {
   syncPlanningSeriesColors();
   try { if (typeof renderChart === "function") renderChart(); } catch (_) {}
   try { if (typeof renderSummary === "function") renderSummary(); } catch (_) {}
+  try { if (typeof renderWeatherPreviewChart === "function" && Array.isArray(state?.pendingWeatherRows) && state.pendingWeatherRows.length) renderWeatherPreviewChart(state.pendingWeatherRows); } catch (_) {}
+  try { if (typeof renderTimeSeriesImportChart === "function" && Array.isArray(state?.pendingTimeSeriesImport) && state.pendingTimeSeriesImport.length) renderTimeSeriesImportChart(state.pendingTimeSeriesImport); } catch (_) {}
 });
 const weatherPreviewSeries = timeSeriesImportSeries.filter(([key]) => key !== "load");
 
@@ -2031,6 +2033,68 @@ function renderTimeSeriesImportPreview(rows) {
   host.innerHTML = `<table><thead><tr><th>小时序号</th><th>时间</th>${fields.map(([, label]) => `<th>${label}</th>`).join("")}</tr></thead><tbody>${tableRows}</tbody></table>`;
 }
 
+function formatPreviewAxisTick(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return "0";
+  const abs = Math.abs(number);
+  let text = "";
+  if (abs >= 100) {
+    text = String(Math.round(number));
+  } else if (abs >= 10) {
+    text = number.toFixed(1);
+  } else {
+    text = number.toFixed(2);
+  }
+  return text.replace(/(\.\d*?[1-9])0+$/, "$1").replace(/\.0+$/, "").replace(/^-0$/, "0");
+}
+
+function computeMultiAxisPadding(seriesCount, top = 26, bottom = 32) {
+  const count = Math.max(1, Number(seriesCount) || 1);
+  const leftCount = count >= 4 ? 2 : 1;
+  const rightCount = Math.max(0, count - leftCount);
+  const slotWidth = 54;
+  return {
+    left: Math.max(54, leftCount * slotWidth),
+    right: rightCount > 0 ? rightCount * slotWidth + 6 : 24,
+    top,
+    bottom,
+    leftCount,
+    rightCount,
+    slotWidth,
+  };
+}
+
+function buildMultiSeriesYAxes(visibleSpecs, scalesByKey, width, padding, plotHeight) {
+  const ratios = [0, 0.25, 0.5, 0.75, 1];
+  const leftCount = padding.leftCount || 1;
+  const slotWidth = padding.slotWidth || 54;
+  return visibleSpecs
+    .map(([key, title, color, unit], index) => {
+      const scale = scalesByKey.get(key);
+      if (!scale) return "";
+      const isLeft = index < leftCount;
+      const sideIndex = isLeft ? index : index - leftCount;
+      const axisX = isLeft
+        ? padding.left - sideIndex * slotWidth
+        : width - padding.right + sideIndex * slotWidth;
+      const tickX2 = isLeft ? axisX - 4 : axisX + 4;
+      const labelX = isLeft ? axisX - 6 : axisX + 6;
+      const anchor = isLeft ? "end" : "start";
+      const unitX = isLeft ? axisX - 2 : axisX + 4;
+      const unitText = unit || title;
+      const ticks = ratios
+        .map((ratio) => {
+          const tickY = padding.top + plotHeight * ratio;
+          const value = scale.max - ratio * (scale.max - scale.min);
+          const textY = ratio === 0 ? tickY + 4 : ratio === 1 ? tickY + 2 : tickY + 3.5;
+          return `<line x1="${axisX.toFixed(1)}" x2="${tickX2.toFixed(1)}" y1="${tickY.toFixed(1)}" y2="${tickY.toFixed(1)}" stroke="${color}" stroke-opacity="0.72"/><text x="${labelX.toFixed(1)}" y="${textY.toFixed(1)}" text-anchor="${anchor}" fill="${color}" font-size="11" style="font-variant-numeric:tabular-nums">${escapeHtml(formatPreviewAxisTick(value))}</text>`;
+        })
+        .join("");
+      return `<g class="chart-y-axis" data-axis-key="${escapeHtml(key)}"><line x1="${axisX.toFixed(1)}" x2="${axisX.toFixed(1)}" y1="${padding.top}" y2="${padding.top + plotHeight}" stroke="${color}" stroke-opacity="0.72" stroke-width="1.2"/><text x="${unitX.toFixed(1)}" y="${Math.max(12, padding.top - 9).toFixed(1)}" text-anchor="${anchor}" fill="${color}" font-size="11" font-weight="600">${escapeHtml(unitText)}</text>${ticks}</g>`;
+    })
+    .join("");
+}
+
 function renderTimeSeriesImportChart(rows) {
   const svg = document.getElementById("timeSeriesImportChart");
   if (!svg) return;
@@ -2038,18 +2102,18 @@ function renderTimeSeriesImportChart(rows) {
   const height = svg.clientHeight || state.timeSeriesImportManualChartHeight || 240;
   svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
   if (!Array.isArray(rows) || rows.length === 0) {
-    svg.innerHTML = `<rect x="0" y="0" width="${width}" height="${height}" rx="12" fill="transparent"/><text x="${width / 2}" y="${height / 2}" text-anchor="middle" fill="#5a716e" font-size="15">打开文件后显示曲线预览</text>`;
+    svg.innerHTML = `<rect x="0" y="0" width="${width}" height="${height}" rx="12" fill="transparent"/><text x="${width / 2}" y="${height / 2}" text-anchor="middle" fill="var(--text-muted, #5a716e)" font-size="15">打开文件后显示曲线预览</text>`;
     state.timeSeriesImportChartMeta = null;
     return;
   }
   const visibleSpecs = timeSeriesImportSeries.filter(([key]) => state.timeSeriesImportVisibleCurves.has(key));
   if (!visibleSpecs.length) {
-    svg.innerHTML = `<rect x="0" y="0" width="${width}" height="${height}" rx="12" fill="transparent"/><text x="${width / 2}" y="${height / 2}" text-anchor="middle" fill="#5a716e" font-size="15">请选择至少一条曲线</text>`;
+    svg.innerHTML = `<rect x="0" y="0" width="${width}" height="${height}" rx="12" fill="transparent"/><text x="${width / 2}" y="${height / 2}" text-anchor="middle" fill="var(--text-muted, #5a716e)" font-size="15">请选择至少一条曲线</text>`;
     state.timeSeriesImportChartMeta = null;
     return;
   }
 
-  const padding = { left: 54, right: 24, top: 28, bottom: 34 };
+  const padding = computeMultiAxisPadding(visibleSpecs.length, 40, 34);
   const plotWidth = Math.max(1, width - padding.left - padding.right);
   const plotHeight = Math.max(1, height - padding.top - padding.bottom);
   const x = (index) => padding.left + (index / Math.max(1, rows.length - 1)) * plotWidth;
@@ -2083,13 +2147,13 @@ function renderTimeSeriesImportChart(rows) {
   const grid = [0, 0.25, 0.5, 0.75, 1]
     .map((ratio) => {
       const y = padding.top + plotHeight * ratio;
-      return `<line x1="${padding.left}" x2="${width - padding.right}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}" stroke="rgba(137, 180, 186, 0.36)"/>`;
+      return `<line x1="${padding.left}" x2="${width - padding.right}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}" stroke="var(--border-color, rgba(137, 180, 186, 0.36))" stroke-opacity="0.7"/>`;
     })
     .join("");
   const xTicks = monthRanges
     .map(([label, start]) => {
       const tickX = x(start);
-      return `<line x1="${tickX.toFixed(1)}" x2="${tickX.toFixed(1)}" y1="${padding.top + plotHeight}" y2="${padding.top + plotHeight + 5}" stroke="rgba(137, 180, 186, 0.5)"/><text x="${tickX.toFixed(1)}" y="${height - 10}" text-anchor="middle" fill="#dffbff" font-size="10">${label}</text>`;
+      return `<line x1="${tickX.toFixed(1)}" x2="${tickX.toFixed(1)}" y1="${padding.top + plotHeight}" y2="${padding.top + plotHeight + 5}" stroke="var(--text-muted, rgba(137, 180, 186, 0.5))"/><text x="${tickX.toFixed(1)}" y="${height - 10}" text-anchor="middle" fill="var(--text-secondary, #dffbff)" font-size="11">${label}</text>`;
     })
     .join("");
   const paths = visibleSpecs
@@ -2099,13 +2163,15 @@ function renderTimeSeriesImportChart(rows) {
       return `<path d="${d}" fill="none" stroke="${color}" stroke-width="1.7" vector-effect="non-scaling-stroke"><title>${escapeHtml(title)} ${escapeHtml(formatNumber(scale.rawMin))}-${escapeHtml(formatNumber(scale.rawMax))}${escapeHtml(unit)}</title></path>`;
     })
     .join("");
+  const yAxes = buildMultiSeriesYAxes(visibleSpecs, scalesByKey, width, padding, plotHeight);
   const legend = visibleSpecs
-    .map(([, title, color], index) => {
-      const legendX = padding.left + index * 132;
-      return `<g transform="translate(${legendX}, 16)"><line x1="0" x2="22" y1="0" y2="0" stroke="${color}" stroke-width="2"/><text x="28" y="4" fill="#dffbff" font-size="12">${escapeHtml(title)}</text></g>`;
+    .map(([, title, color, unit], index) => {
+      const legendX = padding.left + index * 144;
+      const labelText = unit ? `${title}(${unit})` : title;
+      return `<g transform="translate(${legendX}, 13)"><line x1="0" x2="20" y1="0" y2="0" stroke="${color}" stroke-width="2"/><text x="26" y="4" fill="var(--text-primary, #dffbff)" font-size="11">${escapeHtml(labelText)}</text></g>`;
     })
     .join("");
-  svg.innerHTML = `<rect x="0" y="0" width="${width}" height="${height}" rx="12" fill="transparent"/><g>${grid}</g><line x1="${padding.left}" x2="${width - padding.right}" y1="${padding.top + plotHeight}" y2="${padding.top + plotHeight}" stroke="rgba(180, 226, 230, 0.7)"/><line x1="${padding.left}" x2="${padding.left}" y1="${padding.top}" y2="${padding.top + plotHeight}" stroke="rgba(180, 226, 230, 0.7)"/><g>${xTicks}</g>${paths}<g>${legend}</g>`;
+  svg.innerHTML = `<rect x="0" y="0" width="${width}" height="${height}" rx="12" fill="transparent"/><g>${grid}</g><line x1="${padding.left}" x2="${width - padding.right}" y1="${padding.top + plotHeight}" y2="${padding.top + plotHeight}" stroke="var(--text-muted, rgba(180, 226, 230, 0.7))"/><g class="chart-y-axes">${yAxes}</g><g>${xTicks}</g>${paths}<g>${legend}</g>`;
   state.timeSeriesImportChartMeta = { rows, visibleSpecs, width, height, padding, plotWidth, plotHeight, scalesByKey };
 }
 
@@ -2782,7 +2848,7 @@ function renderLoadGeneratorPreview(originalRows, generatedRows) {
     state.loadPreviewMeta = null;
     return;
   }
-  const padding = { left: 46, right: 18, top: 18, bottom: 30 };
+  const padding = { left: 56, right: 18, top: 24, bottom: 30 };
   const min = Math.min(...allValues);
   const max = Math.max(...allValues);
   const span = max - min || 1;
@@ -2796,20 +2862,29 @@ function renderLoadGeneratorPreview(originalRows, generatedRows) {
   }).join(" ");
   const preview = generated.length ? generated : original;
   const avg = preview.reduce((sum, value) => sum + value, 0) / preview.length;
+  const yTicksHtml = [0, 0.25, 0.5, 0.75, 1]
+    .map((ratio) => {
+      const tickY = padding.top + plotHeight * ratio;
+      const tickVal = max - ratio * span;
+      const textY = ratio === 0 ? tickY + 4 : ratio === 1 ? tickY + 2 : tickY + 3.5;
+      return `<line x1="${padding.left}" x2="${width - padding.right}" y1="${tickY.toFixed(1)}" y2="${tickY.toFixed(1)}" stroke="var(--border-color, rgba(160,190,190,0.28))" stroke-opacity="0.65"/><line x1="${padding.left - 4}" x2="${padding.left}" y1="${tickY.toFixed(1)}" y2="${tickY.toFixed(1)}" stroke="var(--text-muted, rgba(160,190,190,0.65))"/><text x="${padding.left - 6}" y="${textY.toFixed(1)}" text-anchor="end" fill="var(--text-secondary, #dffbff)" font-size="11" style="font-variant-numeric:tabular-nums">${escapeHtml(formatPreviewAxisTick(tickVal))}</text>`;
+    })
+    .join("");
   svg.innerHTML = `
     <rect x="0" y="0" width="${width}" height="${height}" rx="10" fill="rgba(255,255,255,0.03)"/>
-    <line x1="${padding.left}" y1="${padding.top}" x2="${padding.left}" y2="${height - padding.bottom}" stroke="rgba(160,190,190,0.5)"/>
-    <line x1="${padding.left}" y1="${height - padding.bottom}" x2="${width - padding.right}" y2="${height - padding.bottom}" stroke="rgba(160,190,190,0.5)"/>
+    <g class="chart-y-axes">${yTicksHtml}</g>
+    <line x1="${padding.left}" y1="${padding.top}" x2="${padding.left}" y2="${height - padding.bottom}" stroke="var(--text-muted, rgba(160,190,190,0.65))"/>
+    <line x1="${padding.left}" y1="${height - padding.bottom}" x2="${width - padding.right}" y2="${height - padding.bottom}" stroke="var(--text-muted, rgba(160,190,190,0.65))"/>
     ${original.length ? `<polyline points="${linePoints(original)}" fill="none" stroke="#8aa2ad" stroke-width="1.4" stroke-dasharray="5 4"/>` : ""}
-    ${generated.length ? `<polyline points="${linePoints(generated)}" fill="none" stroke="#21d5ff" stroke-width="1.8"/>` : ""}
-    <g transform="translate(${width - 178}, ${padding.top + 2})">
+    ${generated.length ? `<polyline points="${linePoints(generated)}" fill="none" stroke="var(--accent, #21d5ff)" stroke-width="1.8"/>` : ""}
+    <g transform="translate(${width - 178}, ${padding.top - 9})">
       <line x1="0" y1="0" x2="28" y2="0" stroke="#8aa2ad" stroke-width="1.4" stroke-dasharray="5 4"/>
-      <text x="36" y="4" fill="#dffbff" font-size="12">修改前</text>
-      <line x1="92" y1="0" x2="120" y2="0" stroke="#21d5ff" stroke-width="1.8"/>
-      <text x="128" y="4" fill="#dffbff" font-size="12">修改后</text>
+      <text x="36" y="4" fill="var(--text-secondary, #dffbff)" font-size="11">修改前</text>
+      <line x1="92" y1="0" x2="120" y2="0" stroke="var(--accent, #21d5ff)" stroke-width="1.8"/>
+      <text x="128" y="4" fill="var(--text-secondary, #dffbff)" font-size="11">修改后</text>
     </g>
-    <text x="${padding.left}" y="${padding.top - 5}" fill="#dffbff" font-size="12">最大 ${roundUiNumber(max)} ${spec.unit}</text>
-    <text x="${padding.left}" y="${height - 8}" fill="#dffbff" font-size="12">最小 ${roundUiNumber(min)} / 平均 ${roundUiNumber(avg)} ${spec.unit}</text>
+    <text x="${padding.left}" y="${padding.top - 9}" fill="var(--text-primary, #dffbff)" font-size="11">最大 ${roundUiNumber(max)} ${escapeHtml(spec.unit)}</text>
+    <text x="${padding.left}" y="${height - 8}" fill="var(--text-secondary, #dffbff)" font-size="11">最小 ${roundUiNumber(min)} / 平均 ${roundUiNumber(avg)} ${escapeHtml(spec.unit)}</text>
   `;
   state.loadPreviewMeta = { editable, width, height, padding, plotWidth, plotHeight, minValue: min, valueSpan: span, rows: generatedRows };
 }
@@ -3470,19 +3545,20 @@ function renderWeatherPreviewChart(rows) {
   svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
   const baseRect = `<rect x="0" y="0" width="${width}" height="${height}" rx="12" fill="transparent"/>`;
   if (!Array.isArray(rows) || rows.length === 0) {
-    svg.innerHTML = `${baseRect}<text x="${width / 2}" y="${height / 2}" text-anchor="middle" fill="#5a716e" font-size="15">获取气象后显示风、光、温曲线预览</text>`;
+    svg.innerHTML = `${baseRect}<text x="${width / 2}" y="${height / 2}" text-anchor="middle" fill="var(--text-muted, #5a716e)" font-size="15">获取气象后显示风、光、温曲线预览</text>`;
     return;
   }
   const visibleSpecs = weatherPreviewSeries.filter(([key]) => state.weatherPreviewVisibleCurves.has(key));
   if (!visibleSpecs.length) {
-    svg.innerHTML = `${baseRect}<text x="${width / 2}" y="${height / 2}" text-anchor="middle" fill="#5a716e" font-size="15">请选择至少一条曲线</text>`;
+    svg.innerHTML = `${baseRect}<text x="${width / 2}" y="${height / 2}" text-anchor="middle" fill="var(--text-muted, #5a716e)" font-size="15">请选择至少一条曲线</text>`;
     return;
   }
 
-  const padding = { left: 54, right: 24, top: 22, bottom: 32 };
+  const padding = computeMultiAxisPadding(visibleSpecs.length, 26, 32);
   const plotWidth = Math.max(1, width - padding.left - padding.right);
   const plotHeight = Math.max(1, height - padding.top - padding.bottom);
   const x = (index) => padding.left + (index / Math.max(1, rows.length - 1)) * plotWidth;
+  const scalesByKey = new Map();
   const yScale = (key) => {
     const values = rows.map((row) => Number(row[key])).filter(Number.isFinite);
     const rawMin = values.length ? Math.min(...values) : 0;
@@ -3490,26 +3566,31 @@ function renderWeatherPreviewChart(rows) {
     const min = rawMin === rawMax ? rawMin - 1 : rawMin;
     const max = rawMin === rawMax ? rawMax + 1 : rawMax;
     const span = max - min || 1;
-    return {
+    const scale = {
+      min,
+      max,
       rawMin,
       rawMax,
+      span,
       y(value) {
         const number = Number(value);
         const safeValue = Number.isFinite(number) ? number : rawMin;
         return padding.top + plotHeight - ((safeValue - min) / span) * plotHeight;
       },
     };
+    scalesByKey.set(key, scale);
+    return scale;
   };
   const grid = [0, 0.25, 0.5, 0.75, 1]
     .map((ratio) => {
       const y = padding.top + plotHeight * ratio;
-      return `<line x1="${padding.left}" x2="${width - padding.right}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}" stroke="rgba(137, 180, 186, 0.36)"/>`;
+      return `<line x1="${padding.left}" x2="${width - padding.right}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}" stroke="var(--border-color, rgba(137, 180, 186, 0.36))" stroke-opacity="0.7"/>`;
     })
     .join("");
   const xTicks = monthRanges
     .map(([label, start]) => {
       const tickX = x(start);
-      return `<line x1="${tickX.toFixed(1)}" x2="${tickX.toFixed(1)}" y1="${padding.top + plotHeight}" y2="${padding.top + plotHeight + 5}" stroke="rgba(137, 180, 186, 0.5)"/><text x="${tickX.toFixed(1)}" y="${height - 9}" text-anchor="middle" fill="#dffbff" font-size="10">${label}</text>`;
+      return `<line x1="${tickX.toFixed(1)}" x2="${tickX.toFixed(1)}" y1="${padding.top + plotHeight}" y2="${padding.top + plotHeight + 5}" stroke="var(--text-muted, rgba(137, 180, 186, 0.5))"/><text x="${tickX.toFixed(1)}" y="${height - 9}" text-anchor="middle" fill="var(--text-secondary, #dffbff)" font-size="11">${label}</text>`;
     })
     .join("");
   const paths = visibleSpecs
@@ -3519,7 +3600,8 @@ function renderWeatherPreviewChart(rows) {
       return `<path d="${d}" fill="none" stroke="${color}" stroke-width="1.8" vector-effect="non-scaling-stroke"><title>${escapeHtml(title)} ${escapeHtml(formatNumber(scale.rawMin))}-${escapeHtml(formatNumber(scale.rawMax))}${escapeHtml(unit)}</title></path>`;
     })
     .join("");
-  svg.innerHTML = `${baseRect}<g>${grid}</g><line x1="${padding.left}" x2="${width - padding.right}" y1="${padding.top + plotHeight}" y2="${padding.top + plotHeight}" stroke="rgba(180, 226, 230, 0.7)"/><line x1="${padding.left}" x2="${padding.left}" y1="${padding.top}" y2="${padding.top + plotHeight}" stroke="rgba(180, 226, 230, 0.7)"/><g>${xTicks}</g>${paths}`;
+  const yAxes = buildMultiSeriesYAxes(visibleSpecs, scalesByKey, width, padding, plotHeight);
+  svg.innerHTML = `${baseRect}<g>${grid}</g><line x1="${padding.left}" x2="${width - padding.right}" y1="${padding.top + plotHeight}" y2="${padding.top + plotHeight}" stroke="var(--text-muted, rgba(180, 226, 230, 0.7))"/><g class="chart-y-axes">${yAxes}</g><g>${xTicks}</g>${paths}`;
 }
 
 function renderWeatherPreviewStats(rows) {

@@ -6797,6 +6797,648 @@ html[data-color-mode="light"] .evaluation-main-resize-handle::after {
   box-shadow: none !important;
 }
 
+/* ==========================================================================
+   最新 Web Skill 侧边栏高质感交互样式体系（v36）
+   覆盖 6 项核心技巧：
+   ① 滑动指示器  ② 56px 折叠图标轨  ③ grid-template-rows 手风琴
+   ④ 脱离文档流浮出菜单  ⑤ 6px 隐形拖拽调宽热区  ⑥ 6 点句柄拖拽排序
+   ========================================================================== */
+
+/* ① GPU 滑动指示器（替代静态 inset 3px 左竖条） */
+.has-sliding-indicator {
+  position: relative !important;
+}
+
+.has-sliding-indicator > .nav-indicator {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 3px;
+  height: 22px;
+  border-radius: 0 3px 3px 0;
+  background: var(--accent);
+  box-shadow: 0 0 8px var(--accent-soft);
+  pointer-events: none;
+  z-index: 5;
+  opacity: 0;
+  transform: translate3d(0, 0, 0);
+  transition: transform 200ms cubic-bezier(0.2, 0, 0, 1),
+              height 200ms cubic-bezier(0.2, 0, 0, 1),
+              opacity 150ms ease;
+}
+
+html[data-color-mode="light"] .has-sliding-indicator > .nav-indicator {
+  box-shadow: none;
+}
+
+.has-sliding-indicator > .nav-indicator.is-ready {
+  opacity: 1;
+}
+
+/* 启用滑动指示器后，移除单项静态左竖条，保留柔和选中背景 */
+html[data-theme] .has-sliding-indicator .scheme-item.active,
+html[data-theme] .has-sliding-indicator .scheme-result-item.active,
+html[data-theme] .has-sliding-indicator .comparison-curve-name-item.active,
+html[data-theme] .has-sliding-indicator .nav-tree-link.is-active {
+  box-shadow: none !important;
+}
+
+/* ② 侧边栏头部折叠图标按钮 & 方案列表紧凑结构 */
+.scheme-list-title-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scheme-title-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+html[data-theme] body button.sidebar-head-collapse-btn,
+html[data-theme] body button.nav-tree-rail-btn {
+  width: 24px !important;
+  height: 24px !important;
+  min-width: 24px !important;
+  min-height: 24px !important;
+  padding: 0 !important;
+  border-radius: 6px !important;
+  border: 1px solid transparent !important;
+  background: transparent !important;
+  color: var(--text-secondary) !important;
+  box-shadow: none !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 150ms ease, color 150ms ease, border-color 150ms ease !important;
+}
+
+html[data-theme] body button.sidebar-head-collapse-btn:hover,
+html[data-theme] body button.nav-tree-rail-btn:hover {
+  background: var(--table-hover) !important;
+  border-color: var(--border-color) !important;
+  color: var(--accent) !important;
+}
+
+/* 方案项展开态与图标轨徽标布局 */
+html[data-theme] body .scheme-list-items > li.sortable-scheme-row {
+  position: relative;
+}
+
+html[data-theme] body .scheme-item {
+  display: flex !important;
+  align-items: center !important;
+  gap: 7px !important;
+  padding: 4px 24px 4px 10px !important;
+  min-height: 30px !important;
+}
+
+html[data-theme] body .scheme-item::before,
+html[data-theme] body .scheme-item::after {
+  display: none !important;
+}
+
+.ui-ico-xs {
+  width: 12px;
+  height: 12px;
+}
+
+.scheme-rail-glyph {
+  width: 20px;
+  height: 20px;
+  flex: 0 0 20px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  transition: width 180ms cubic-bezier(0.2, 0, 0, 1),
+              height 180ms cubic-bezier(0.2, 0, 0, 1),
+              background 160ms ease,
+              border-color 160ms ease,
+              color 160ms ease;
+}
+
+.scheme-item:hover .scheme-rail-glyph {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.scheme-item.active .scheme-rail-glyph {
+  background: var(--accent-soft);
+  border-color: var(--accent-border, var(--accent));
+  color: var(--accent);
+}
+
+html[data-theme] body .scheme-item-content,
+html[data-theme] body .scheme-tree-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: opacity 150ms ease;
+}
+
+/* ② 工作区方案侧边栏折叠为 56px 紧凑图标轨（planning / optimize / evaluation / frequency） */
+body .workspace.has-sidebar-splitter.has-rail-icons,
+body .evaluation-workspace.has-rail-icons {
+  transition: grid-template-columns 200ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+body.is-sidebar-resizing .workspace.has-sidebar-splitter,
+body.is-sidebar-resizing .evaluation-workspace,
+body.is-sidebar-resizing .scheme-rail,
+body.is-resizing-col .global-nav-tree,
+body.is-resizing-col .planning-shell > :not(.topbar),
+body.is-resizing-col .scada-shell > :not(.scada-topbar),
+body.is-resizing-col.home-page > .home-portal {
+  transition: none !important;
+}
+
+body.is-resizing-col,
+body.is-sidebar-resizing {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+
+body .workspace.has-sidebar-splitter.has-rail-icons.is-sidebar-collapsed,
+body .workspace.evaluation-workspace.has-rail-icons.is-sidebar-collapsed {
+  grid-template-columns: 56px 6px minmax(0, 1fr) !important;
+  column-gap: 4px !important;
+}
+
+body .has-rail-icons.is-sidebar-collapsed > .scheme-rail {
+  visibility: visible !important;
+  opacity: 1 !important;
+  pointer-events: auto !important;
+  min-width: 56px !important;
+  max-width: 56px !important;
+  width: 56px !important;
+  padding: 6px 4px !important;
+  border: var(--border) !important;
+  grid-row: 1 / -1 !important;
+  overflow: hidden !important;
+}
+
+body .has-rail-icons.is-sidebar-collapsed .scheme-list-title {
+  justify-content: center !important;
+  padding: 2px 0 6px !important;
+  border-bottom: 1px solid var(--border-color);
+  margin-bottom: 4px !important;
+}
+
+body .has-rail-icons.is-sidebar-collapsed .scheme-list-title-text,
+body .has-rail-icons.is-sidebar-collapsed .scheme-count-badge,
+body .has-rail-icons.is-sidebar-collapsed .scheme-search-box,
+body .has-rail-icons.is-sidebar-collapsed .scheme-actions-rail,
+body .has-rail-icons.is-sidebar-collapsed .scheme-result-list,
+body .has-rail-icons.is-sidebar-collapsed .scheme-tree-caret,
+body .has-rail-icons.is-sidebar-collapsed .scheme-drag-handle {
+  display: none !important;
+}
+
+body .has-rail-icons.is-sidebar-collapsed .scheme-item {
+  justify-content: center !important;
+  padding: 4px 0 !important;
+  min-height: 38px !important;
+  gap: 0 !important;
+}
+
+body .has-rail-icons.is-sidebar-collapsed .scheme-item > :not(.scheme-rail-glyph) {
+  opacity: 0 !important;
+  width: 0 !important;
+  min-width: 0 !important;
+  overflow: hidden !important;
+  pointer-events: none !important;
+  position: absolute !important;
+}
+
+body .has-rail-icons.is-sidebar-collapsed .scheme-rail-glyph {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  border-radius: 9px;
+  font-size: 12px;
+}
+
+body .has-rail-icons.is-sidebar-collapsed .scheme-list-items {
+  padding-left: 0 !important;
+  gap: 4px !important;
+}
+
+body .has-rail-icons.is-sidebar-collapsed .scheme-list-items::before {
+  display: none !important;
+}
+
+/* ③ 树形结果列表手风琴箭头与平滑过渡 */
+html[data-theme] .scheme-tree-caret {
+  transition: transform 180ms cubic-bezier(0.2, 0, 0, 1), color 150ms ease !important;
+}
+
+/* ④ 全局共享浮出式菜单（Flyout Popover — 挂载至 document.body 防裁切） */
+.ui-sidebar-flyout {
+  position: fixed;
+  z-index: 9760;
+  min-width: 192px;
+  max-width: 280px;
+  max-height: min(68vh, 420px);
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: var(--radius-card, 10px);
+  background: var(--bg-surface-solid, var(--bg-surface));
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-modal);
+  color: var(--text-primary);
+  opacity: 0;
+  transform: translateX(-4px);
+  transition: opacity 140ms ease-out, transform 140ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.ui-sidebar-flyout[hidden] {
+  display: none !important;
+}
+
+.ui-sidebar-flyout.is-open {
+  opacity: 1;
+  transform: translateX(0);
+}
+
+.ui-flyout-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px 6px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border-color);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.ui-flyout-tag {
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.ui-flyout-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+html[data-theme] .ui-flyout-item,
+html[data-theme] body button.ui-flyout-item,
+html[data-theme] body a.ui-flyout-item {
+  width: 100%;
+  min-height: 30px !important;
+  padding: 5px 8px !important;
+  border: 0 !important;
+  border-radius: 6px !important;
+  background: transparent !important;
+  color: var(--text-primary) !important;
+  font-size: 12px !important;
+  font-weight: 500 !important;
+  text-align: left !important;
+  text-decoration: none !important;
+  box-shadow: none !important;
+  display: flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background 140ms ease, color 140ms ease !important;
+}
+
+html[data-theme] .ui-flyout-item:hover,
+html[data-theme] body button.ui-flyout-item:hover,
+html[data-theme] body a.ui-flyout-item:hover {
+  background: var(--table-hover) !important;
+  color: var(--text-primary) !important;
+}
+
+html[data-theme] .ui-flyout-item.is-active,
+html[data-theme] body button.ui-flyout-item.is-active,
+html[data-theme] body a.ui-flyout-item.is-active {
+  background: var(--bg-selected) !important;
+  color: var(--accent) !important;
+  font-weight: 600 !important;
+}
+
+/* ⑤ 升级工作区纵向分隔热区（6px 隐形热区 + 2px 主题色悬停轨道 + 克制浮现微按钮） */
+body .workspace.has-sidebar-splitter,
+body .reliability-workspace.has-sidebar-splitter,
+body .workspace.sensitivity-workspace.has-sidebar-splitter {
+  grid-template-columns: minmax(0, var(--sidebar-width, 240px)) 6px minmax(0, 1fr) !important;
+  column-gap: 4px !important;
+}
+
+.sidebar-splitter {
+  width: 6px !important;
+}
+
+.sidebar-splitter::before {
+  width: 1px !important;
+  background: var(--border-color) !important;
+  opacity: 0.45 !important;
+  transition: background 150ms ease, width 150ms ease, opacity 150ms ease !important;
+}
+
+.sidebar-splitter:hover::before,
+.sidebar-splitter:focus-visible::before,
+.sidebar-splitter.is-dragging::before {
+  width: 2px !important;
+  background: var(--accent) !important;
+  opacity: 1 !important;
+}
+
+.sidebar-splitter-toggle {
+  opacity: 0.36;
+  width: 14px !important;
+  height: 36px !important;
+  min-width: 14px !important;
+  min-height: 36px !important;
+  transition: opacity 150ms ease, background 150ms ease, border-color 150ms ease, color 150ms ease !important;
+}
+
+.sidebar-splitter:hover .sidebar-splitter-toggle,
+.sidebar-splitter:focus-within .sidebar-splitter-toggle,
+.evaluation-main-resize-handle:hover .sidebar-splitter-toggle,
+.is-sidebar-collapsed .sidebar-splitter-toggle {
+  opacity: 1;
+}
+
+/* ⑥ 拖拽排序句柄、幽灵态与带圆点 2px 插入指示线 */
+.scheme-drag-handle,
+.nav-group-drag-handle {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 18px;
+  height: 20px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  cursor: grab;
+  opacity: 0;
+  transition: opacity 140ms ease, color 140ms ease, background 140ms ease;
+  z-index: 3;
+}
+
+.scheme-item:hover > .scheme-drag-handle,
+.scheme-item:focus-within > .scheme-drag-handle,
+.nav-tree-group-head:hover > .nav-group-drag-handle,
+.nav-tree-group-head:focus-within > .nav-group-drag-handle {
+  opacity: 0.72;
+}
+
+.scheme-drag-handle:hover,
+.nav-group-drag-handle:hover {
+  opacity: 1 !important;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.scheme-drag-handle:active,
+.nav-group-drag-handle:active,
+body.is-scheme-reordering {
+  cursor: grabbing !important;
+  user-select: none !important;
+}
+
+.sortable-scheme-row.is-dragging,
+.nav-tree-group.is-dragging {
+  opacity: 0.42 !important;
+  outline: 1px dashed var(--accent);
+  outline-offset: -1px;
+  border-radius: var(--radius-btn, 6px);
+}
+
+.sortable-scheme-row.drop-before::before,
+.sortable-scheme-row.drop-after::after,
+.nav-tree-group.drop-before::before,
+.nav-tree-group.drop-after::after {
+  content: "";
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  height: 2px;
+  background: var(--accent);
+  border-radius: 2px;
+  pointer-events: none;
+  z-index: 10;
+  box-shadow: -4px 0 0 2px var(--accent);
+}
+
+.sortable-scheme-row.drop-before::before,
+.nav-tree-group.drop-before::before {
+  top: -2px;
+}
+
+.sortable-scheme-row.drop-after::after,
+.nav-tree-group.drop-after::after {
+  bottom: -2px;
+}
+
+/* ==========================================================================
+   全局网页目录侧边栏 #globalNavTree 6 项交互样式升级
+   ========================================================================== */
+.global-nav-tree {
+  transition: width 200ms cubic-bezier(0.2, 0, 0, 1),
+              transform 180ms cubic-bezier(0.2, 0, 0, 1),
+              opacity 160ms ease,
+              box-shadow 180ms ease !important;
+}
+
+.nav-tree-group {
+  position: relative;
+}
+
+.nav-tree-group-head {
+  position: relative;
+  padding-right: 22px !important;
+}
+
+.nav-tree-group-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  color: var(--text-muted);
+  transition: color 150ms ease;
+}
+
+.nav-tree-group.has-active > .nav-tree-group-head .nav-tree-group-icon,
+.nav-tree-group-head:hover .nav-tree-group-icon {
+  color: var(--accent);
+}
+
+/* ③ 全局目录树平滑手风琴（grid-template-rows: 0fr -> 1fr + 箭头 90deg 旋转） */
+.nav-tree-chevron {
+  display: inline-flex !important;
+  align-items: center;
+  justify-content: center;
+  width: 14px !important;
+  height: 14px;
+  flex-shrink: 0;
+  transform: rotate(90deg);
+  transition: transform 180ms cubic-bezier(0.2, 0, 0, 1) !important;
+}
+
+.nav-tree-group.is-collapsed > .nav-tree-group-head .nav-tree-chevron {
+  transform: rotate(0deg) !important;
+}
+
+.nav-tree-acc-wrap {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows 200ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.nav-tree-group.is-collapsed > .nav-tree-acc-wrap {
+  grid-template-rows: 0fr;
+}
+
+.nav-tree-acc-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.nav-tree-link-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: opacity 150ms ease;
+}
+
+/* ② 全局目录栏 56px 折叠图标轨态 */
+.global-nav-tree.is-rail-collapsed {
+  width: 56px !important;
+}
+
+.global-nav-tree.is-rail-collapsed .nav-tree-head {
+  justify-content: center !important;
+  padding: 0 4px !important;
+}
+
+.global-nav-tree.is-rail-collapsed .nav-tree-title,
+.global-nav-tree.is-rail-collapsed .nav-tree-mode-switch,
+.global-nav-tree.is-rail-collapsed .nav-tree-hide-btn,
+.global-nav-tree.is-rail-collapsed .nav-tree-group-label,
+.global-nav-tree.is-rail-collapsed .nav-tree-chevron,
+.global-nav-tree.is-rail-collapsed .nav-group-drag-handle,
+.global-nav-tree.is-rail-collapsed .nav-tree-acc-wrap {
+  display: none !important;
+}
+
+.global-nav-tree.is-rail-collapsed .nav-tree-body {
+  padding: 8px 6px !important;
+  gap: 6px !important;
+  align-items: center;
+}
+
+.global-nav-tree.is-rail-collapsed .nav-tree-group {
+  width: 100%;
+  display: flex;
+  justify-content: center;
+}
+
+.global-nav-tree.is-rail-collapsed .nav-tree-group-head {
+  width: 38px !important;
+  height: 38px !important;
+  padding: 0 !important;
+  justify-content: center !important;
+  border-radius: 9px !important;
+  border: 1px solid transparent !important;
+}
+
+.global-nav-tree.is-rail-collapsed .nav-tree-group.has-active > .nav-tree-group-head {
+  background: var(--bg-selected) !important;
+  border-color: var(--accent-border, var(--border-strong)) !important;
+  color: var(--accent) !important;
+}
+
+.global-nav-tree.is-rail-collapsed .nav-tree-group-icon {
+  width: 20px;
+  height: 20px;
+}
+
+/* ⑤ 全局目录栏右缘 6px 隐形拖拽调宽热区 */
+.nav-tree-resizer {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  bottom: 0;
+  width: 6px;
+  cursor: col-resize;
+  z-index: 20;
+  touch-action: none;
+}
+
+.nav-tree-resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 2px;
+  background: transparent;
+  transition: background 150ms ease;
+}
+
+.nav-tree-resizer:hover::after,
+.nav-tree-resizer.is-dragging::after {
+  background: var(--accent);
+}
+
+/* 内嵌主内容区宽度跟随平滑过渡 */
+body.has-nav-tree-docked .planning-shell > :not(.topbar),
+body.has-nav-tree-docked .scada-shell > :not(.scada-topbar),
+body.has-nav-tree-docked.home-page > .home-portal {
+  transition: margin-left 200ms cubic-bezier(0.2, 0, 0, 1), width 200ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* 无障碍减少动效支持 */
+@media (prefers-reduced-motion: reduce) {
+  .has-sliding-indicator > .nav-indicator,
+  .nav-tree-acc-wrap,
+  .nav-tree-chevron,
+  .scheme-tree-caret,
+  .global-nav-tree,
+  .ui-sidebar-flyout,
+  .scheme-rail-glyph,
+  body .workspace.has-sidebar-splitter.has-rail-icons,
+  body .evaluation-workspace.has-rail-icons,
+  body.has-nav-tree-docked .planning-shell > :not(.topbar) {
+    transition-duration: 0.01ms !important;
+  }
+}
+
 /* 内嵌模式仅推开顶栏下方的主内容区，顶栏始终 100% 从左到右通栏不受左栏影响（须置于 @layer 之外） */
 html[data-theme] body.has-nav-tree-docked,
 body.scada-body.has-nav-tree-docked,
