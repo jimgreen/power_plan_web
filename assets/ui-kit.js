@@ -2690,6 +2690,20 @@
       <div id="globalNavTreeResizer" class="nav-tree-resizer" role="separator" aria-orientation="vertical" aria-label="${tr("拖拽调整目录栏宽度，双击重置")}" tabindex="0"></div>
     `;
 
+    // 挂载到 DOM 之前先写入初始可见状态与目录内容，避免切页时从屏外滑入闪烁
+    const initialDockedOpen = mode === "dock" && dockVisible;
+    const initialRailMode = railCollapsed && initialDockedOpen;
+    if (initialDockedOpen) {
+      aside.classList.add("is-visible", "is-docked");
+      if (initialRailMode) aside.classList.add("is-rail-collapsed");
+      edgeCue.classList.add("is-hidden");
+      document.body.classList.add("has-nav-tree-docked");
+      if (initialRailMode) document.body.classList.add("has-nav-tree-rail-collapsed");
+    }
+    let lastRenderedAdmin = null;
+    renderTreeContent();
+    lastRenderedAdmin = Boolean(document.querySelector('[data-admin-only]:not([hidden])')) || window.PowerPlanAuth?.currentUser?.role === "admin";
+
     document.body.append(edgeCue, aside);
 
     const treeBodyEl = aside.querySelector("#globalNavTreeBody");
@@ -2742,6 +2756,11 @@
       const effectiveWidth = isRailMode ? COLLAPSED_RAIL_WIDTH : expandedWidth;
 
       document.documentElement.style.setProperty("--nav-tree-width", `${effectiveWidth}px`);
+      if (isDockedOpen) {
+        document.documentElement.dataset.navDocked = "1";
+      } else {
+        delete document.documentElement.dataset.navDocked;
+      }
 
       aside.classList.toggle("is-visible", isVisible);
       aside.classList.toggle("is-docked", isDockedOpen);
@@ -3054,13 +3073,18 @@
       }
     });
 
-    // 语言切换或权限更新后刷新目录树文案
+    // 语言切换或权限更新后按需刷新目录树文案（权限未变化时不无谓重绘，防止 600ms 闪动）
     document.getElementById("languageSelect")?.addEventListener("change", () => {
       window.setTimeout(renderTreeContent, 30);
     });
-    window.setTimeout(renderTreeContent, 600);
+    window.setTimeout(() => {
+      const nowAdmin = Boolean(document.querySelector('[data-admin-only]:not([hidden])')) || window.PowerPlanAuth?.currentUser?.role === "admin";
+      if (nowAdmin !== lastRenderedAdmin) {
+        lastRenderedAdmin = nowAdmin;
+        renderTreeContent();
+      }
+    }, 600);
 
-    renderTreeContent();
     syncUi(false);
 
     window.PowerPlanNavTree = {
@@ -3156,8 +3180,27 @@
     });
   }
 
-  /** 立即在脚本加载时预设主题，消除首屏闪烁 */
+  /** 立即在脚本加载时预设主题与内嵌目录宽度，消除跨页切换首屏闪烁与跳动 */
   setTheme(getTheme(), { silent: true });
+  (function preapplyNavTreeLayout() {
+    const curFile = (window.location.pathname.split("/").pop() || "index.html").toLowerCase();
+    if (["login.html", "register.html"].includes(curFile)) return;
+    document.documentElement.classList.add("is-ui-booting");
+    try {
+      const raw = localStorage.getItem("powerPlanNavTreeState_v1");
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.mode === "dock" && parsed.dockVisible) {
+        const w = parsed.railCollapsed
+          ? 56
+          : Number.isFinite(Number(parsed.width))
+            ? Math.min(340, Math.max(176, Number(parsed.width)))
+            : 216;
+        document.documentElement.dataset.navDocked = "1";
+        document.documentElement.style.setProperty("--nav-tree-width", `${w}px`);
+      }
+    } catch (_) {}
+  })();
 
   function boot() {
     setTheme(getTheme(), { silent: true });
@@ -3170,6 +3213,11 @@
     enhanceSchemeRail();
     bindGlobalShortcuts();
     enhanceIconicUI();
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        document.documentElement.classList.remove("is-ui-booting");
+      });
+    });
   }
 
   window.PowerPlanUI = {

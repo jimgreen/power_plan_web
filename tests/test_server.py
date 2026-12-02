@@ -8477,8 +8477,11 @@ class PowerPlanServerTest(unittest.TestCase):
             ".ui-sidebar-flyout",
             ".nav-tree-resizer",
             ".sortable-scheme-row.drop-before::before",
+            'html[data-nav-docked="1"]',
+            "html.is-ui-booting .global-nav-tree",
         ):
             self.assertIn(css_token, theme_css)
+        self.assertIn("preapplyNavTreeLayout", kit)
 
     def test_manual_page_and_download_api_work(self):
         self.assertIn("manual.html", server.ALLOWED_ROOT_HTML_PAGES)

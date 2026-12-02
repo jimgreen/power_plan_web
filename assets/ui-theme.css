@@ -7421,8 +7421,27 @@ body.is-scheme-reordering {
   background: var(--accent);
 }
 
-/* 内嵌主内容区宽度跟随平滑过渡 */
+/* 首屏加载期间禁用侧栏与主区过渡动画，彻底消除跨页切换时的左栏滑入与页面跳动 */
+html.is-ui-booting .global-nav-tree,
+html.is-ui-booting .nav-tree-edge-cue,
+html.is-ui-booting .planning-shell > :not(.topbar),
+html.is-ui-booting .manual-shell > :not(.topbar),
+html.is-ui-booting .scada-shell > :not(.scada-topbar),
+html.is-ui-booting .home-page > .home-portal,
+html.is-ui-booting .workspace.has-sidebar-splitter,
+html.is-ui-booting .evaluation-workspace,
+html.is-ui-booting .scheme-rail,
+html.is-ui-booting .has-sliding-indicator > .nav-indicator {
+  transition: none !important;
+}
+
+/* 内嵌主内容区宽度跟随平滑过渡（仅用户主动交互时触发） */
+html[data-nav-docked="1"] .planning-shell > :not(.topbar),
+html[data-nav-docked="1"] .manual-shell > :not(.topbar),
+html[data-nav-docked="1"] .scada-shell > :not(.scada-topbar),
+html[data-nav-docked="1"] body.home-page > .home-portal,
 body.has-nav-tree-docked .planning-shell > :not(.topbar),
+body.has-nav-tree-docked .manual-shell > :not(.topbar),
 body.has-nav-tree-docked .scada-shell > :not(.scada-topbar),
 body.has-nav-tree-docked.home-page > .home-portal {
   transition: margin-left 200ms cubic-bezier(0.2, 0, 0, 1), width 200ms cubic-bezier(0.2, 0, 0, 1);
@@ -7439,18 +7458,22 @@ body.has-nav-tree-docked.home-page > .home-portal {
   .scheme-rail-glyph,
   body .workspace.has-sidebar-splitter.has-rail-icons,
   body .evaluation-workspace.has-rail-icons,
-  body.has-nav-tree-docked .planning-shell > :not(.topbar) {
+  body.has-nav-tree-docked .planning-shell > :not(.topbar),
+  body.has-nav-tree-docked .manual-shell > :not(.topbar) {
     transition-duration: 0.01ms !important;
   }
 }
 
 /* 内嵌模式仅推开顶栏下方的主内容区，顶栏始终 100% 从左到右通栏不受左栏影响（须置于 @layer 之外） */
+html[data-nav-docked="1"] body,
 html[data-theme] body.has-nav-tree-docked,
 body.scada-body.has-nav-tree-docked,
 body.has-nav-tree-docked {
   padding-left: 0 !important;
 }
 
+html[data-nav-docked="1"] .topbar,
+html[data-nav-docked="1"] .scada-topbar,
 body.has-nav-tree-docked .topbar,
 body.has-nav-tree-docked .scada-topbar {
   position: relative;
@@ -7459,13 +7482,18 @@ body.has-nav-tree-docked .scada-topbar {
   margin-left: 0 !important;
 }
 
+html[data-nav-docked="1"] .planning-shell > :not(.topbar),
+html[data-nav-docked="1"] .manual-shell > :not(.topbar),
+html[data-nav-docked="1"] .scada-shell > :not(.scada-topbar),
+html[data-nav-docked="1"] body.home-page > .home-portal,
 body.has-nav-tree-docked .planning-shell > :not(.topbar),
+body.has-nav-tree-docked .manual-shell > :not(.topbar),
 body.has-nav-tree-docked .scada-shell > :not(.scada-topbar),
 body.has-nav-tree-docked.home-page > .home-portal {
   box-sizing: border-box !important;
-  margin-left: var(--nav-tree-width, 212px) !important;
-  width: calc(100% - var(--nav-tree-width, 212px)) !important;
-  max-width: calc(100% - var(--nav-tree-width, 212px)) !important;
+  margin-left: var(--nav-tree-width, 216px) !important;
+  width: calc(100% - var(--nav-tree-width, 216px)) !important;
+  max-width: calc(100% - var(--nav-tree-width, 216px)) !important;
 }
 
 @media print {
