@@ -1,0 +1,984 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="precision-dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>软件说明书 - 考察站风-光-氢-储-柴联合规划系统</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="assets/planning.css?v=20261202-ui-v38">
+  <link rel="stylesheet" href="assets/ui-theme.css?v=20261202-ui-v38">
+  <link rel="stylesheet" href="assets/manual.css?v=20261202-ui-v38">
+  <script src="assets/ui-kit.js?v=20261202-ui-v38"></script>
+</head>
+<body class="manual-page">
+  <main class="manual-shell">
+    <header class="topbar">
+      <a class="brand" href="index.html">考察站风-光-氢-储-柴联合规划系统</a>
+      <nav class="main-nav" aria-label="主功能导航">
+        <a href="index.html">系统首页</a>
+        <a href="planning.html">参数维护</a>
+        <a href="optimize.html">规划求解</a>
+        <a href="evaluation.html">方案评估</a>
+        <a href="reliability.html">供电可靠性</a>
+        <a href="frequency.html">频率计算</a>
+        <a href="comparison.html">结果对比</a>
+        <a href="tasks.html">任务并发</a>
+      </nav>
+      <div class="user-status" data-auth-user hidden>
+        <strong data-auth-username></strong><em data-auth-role></em>
+        <button type="button" data-logout>退出</button>
+      </div>
+    </header>
+
+    <section id="manualWorkspace" class="manual-workspace">
+      <aside class="manual-toc-rail" aria-label="说明书章节目录">
+        <div class="manual-toc-head">
+          <span class="manual-toc-title">说明书目录 <span class="manual-toc-badge">v3.6</span></span>
+        </div>
+        <div class="manual-toc-search">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m21 21-4.3-4.3"></path></svg>
+          <input id="manualTocSearch" type="search" placeholder="输入关键词筛章节..." aria-label="筛选章节">
+        </div>
+        <nav id="manualTocNav" class="manual-toc-nav"></nav>
+        <div class="manual-toc-foot">
+          <a class="secondary" href="/api/manual/download?format=html" download="power_plan_manual.html" data-manual-download="html">下载 HTML</a>
+          <a class="primary" href="/api/manual/download?format=pdf" download="power_plan_manual.pdf" data-manual-download="pdf">下载 PDF</a>
+        </div>
+      </aside>
+
+      <section class="manual-main">
+        <div class="manual-toolbar">
+          <div class="manual-toolbar-left">
+            <button id="manualTocToggle" type="button" class="secondary manual-dl-btn" aria-expanded="true" title="收起或展开左侧目录">目录</button>
+            <div class="manual-toolbar-meta">
+              <strong>软件使用说明书</strong>
+              <span>·</span>
+              <span>共 15 章 · 32 张真实操作截图 · 6 套示例教学（26 步，每步带图）</span>
+            </div>
+          </div>
+          <div class="manual-toolbar-actions">
+            <a class="secondary manual-dl-btn" href="/api/manual/download?format=html" download="power_plan_manual.html" data-manual-download="html" title="下载单个离线 HTML 文件，图片全部内嵌，断网双击即可看">下载离线 HTML</a>
+            <a class="primary manual-dl-btn" href="/api/manual/download?format=pdf" download="power_plan_manual.pdf" data-manual-download="pdf" title="下载排版好的高清 PDF 文档">下载 PDF</a>
+            <button id="manualPrintBtn" type="button" class="secondary manual-dl-btn" title="用浏览器打印或另存为 PDF">打印</button>
+          </div>
+          <div class="manual-progress-bar" aria-hidden="true"><div id="manualProgressFill" class="manual-progress-fill"></div></div>
+        </div>
+
+        <div id="manualContentScroll" class="manual-content-scroll">
+          <article id="manualArticle" class="manual-article">
+            <!-- 封面 -->
+            <header class="manual-hero">
+              <div class="manual-hero-eyebrow">POWER PLAN WEB · 软件使用说明书 · v3.6</div>
+              <h1>考察站风-光-氢-储-柴联合规划系统 · 软件说明书</h1>
+              <p class="manual-hero-lead">本手册面向电力规划工程师、科研人员及考察站能源设计团队，详细介绍系统从建方案、取气象、填参数、跑优化，到做评估、算可靠性、校核频率、批量扫参及出报告的完整用法，并配有 6 套一步一图的实战教学。</p>
+              <div class="manual-hero-pills">
+                <span class="manual-pill"><strong>15</strong> 完整章节</span>
+                <span class="manual-pill"><strong>12</strong> 功能页面</span>
+                <span class="manual-pill"><strong>8760h</strong> 全年逐小时联合计算</span>
+                <span class="manual-pill"><strong>32</strong> 张实景操作截图</span>
+                <span class="manual-pill"><strong>6</strong> 套示例教学（26 步全配图）</span>
+              </div>
+            </header>
+
+            <!-- 第 1 章：项目背景、设计目的与产品特征 -->
+            <section class="manual-section">
+              <h2 id="ch-background"><span class="manual-chapter-num">01</span>项目背景、设计目的与产品特征</h2>
+
+              <h3 id="sec-bg">1.1 项目背景</h3>
+              <p>南极科考站（如秦岭站）以及海岛、高原哨所等偏远站点，没有外部大电网可以接入，必须靠站内自建的独立微电网维持全年供电。过去这类站点普遍以柴油发电机为主，面临三个躲不开的现实难题：</p>
+              <ul>
+                <li><strong>运油太贵、碳排太高</strong>：极地和偏远地区只能靠破冰船或专车在窗口期集中补油，算上运费、储油罐和维护，每度电的真实成本远高于普通地区，而且环保对排放限制越来越严。</li>
+                <li><strong>单靠风和光扛不住极端天气</strong>：南极存在连续几个月的极夜（太阳辐射基本为零），冬季又常遇强暴风雪导致风机切出停机，只靠蓄电池存几小时的电根本撑不过去，必须引入“电制氢 + 储氢罐 + 燃料电池”这种长周期储能，再配适量柴发托底。</li>
+                <li><strong>独立小电网稳不住频率</strong>：新能源占比拉高之后，系统里旋转的同步发电机变少，负荷突然起停或风速骤降时，频率很容易跌破红线甚至触发停机，规划阶段不能只看“电量够不够”，还得把惯量和调频能力一起算进去。</li>
+              </ul>
+              <p>面对风、光、电储、氢储、柴发这五种特性完全不同的设备，凭经验拍脑袋估算容量，要么配大了白花几百万投资，要么配小了冬天缺电停摆。这就是我们开发这套联合规划软件的出发点。</p>
+
+              <h3 id="sec-purpose">1.2 设计目的</h3>
+              <p>本系统不做华而不实的展示壳子，核心目标非常明确——把原本零散在多个脚本和几十个 Excel 表格里的繁重规划计算，整理成一套打开浏览器就能顺手用起来的实用工程软件：</p>
+              <ol>
+                <li><strong>把全年 8760 小时和设备选型放一起算清楚</strong>：用混合整数线性规划（MILP）一次求出每种设备该买几台、配多大，以及全年每一小时各设备怎么发电、怎么充放电、怎么制氢用氢，在满足绿电比例和安全约束的前提下把总成本压到最低。</li>
+                <li><strong>不止算经济账，同时守住安全底线</strong>：把设备故障停运后的<strong>供电可靠性（N-1 / 蒙特卡洛）</strong>、功率突扰下的<strong>频率安全（最低频率 Nadir、频率变化率 RoCoF）</strong>和<strong>极地极端气象冲击</strong>都做到同一套系统里，算完规划紧接着就能校核。</li>
+                <li><strong>省掉重复的机械劳动</strong>：内置一键拉取 NASA POWER 全年真实气象、随机/文件合成负荷曲线、求解前自动预检、多参数批量扫参排队和自动出报告，让工程师把精力留在分析方案本身。</li>
+                <li><strong>单机好用、多人也能协作</strong>：既支持个人电脑免登录即开即用，也支持课题组部署在局域网服务器上分账号管理、按需分享方案和导出 ZIP 包跨机迁移。</li>
+              </ol>
+
+              <h3 id="sec-features">1.3 产品特征</h3>
+              <div class="manual-table-wrap">
+                <table>
+                  <thead>
+                    <tr><th>产品特征</th><th>具体表现</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr><td><strong>五能联合逐时建模</strong></td><td>同时涵盖风电、光伏、电化学储能（区分构网型与跟网型）、氢能系统（制氢/储氢/燃料电池）和柴油发电机，按全年 8760 小时逐时耦合计算。</td></tr>
+                    <tr><td><strong>多求解器自动适配</strong></td><td>默认调用 MOSEK 原生接口，同时支持 Gurobi、CPLEX 和开源 SciPy 自动切换，没装商业求解器也能正常跑通。</td></tr>
+                    <tr><td><strong>气象与曲线内置工具</strong></td><td>不用自己到处找气象表，在地图上点一下位置或搜地名，几秒就能拉回对应年份的 8760h 风速、辐照与温度；支持 Excel/CSV 导入和鼠标直接拖曲线改数。</td></tr>
+                    <tr><td><strong>经济-可靠-频率一体校核</strong></td><td>优化完直接看潮流接线图、成本与电量构成；切到评估、可靠性和频率页即可沿用同一套参数和结果，不用来回倒腾文件格式。</td></tr>
+                    <tr><td><strong>后台多任务排队不卡顿</strong></td><td>规划求解、评估、可靠性、频率和批量扫参全部在后台异步跑，网页随时可切换浏览其他方案，顶栏随时能查看任务进度或中止任务。</td></tr>
+                    <tr><td><strong>标准 Excel 落盘与离线手册</strong></td><td>所有参数和结果都保存为标准 <code>.xlsx</code> 文件，方便拿去做论文画图或二次统计；本说明书支持直接下载断网可读的单文件 HTML 或高清 PDF。</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            <!-- 第 2 章 -->
+            <section class="manual-section">
+              <h2 id="ch-overview"><span class="manual-chapter-num">02</span>系统整体架构与使用流程</h2>
+
+              <h3 id="sec-workflow">2.1 典型使用顺序</h3>
+              <p>平时做一个完整的规划项目，按下面 4 步走最顺手：</p>
+              <div class="manual-flow-grid">
+                <div class="manual-flow-card">
+                  <div class="manual-flow-step">第 1 步 · 备数据</div>
+                  <strong>参数维护</strong>
+                  <span>建方案，取 8760h 气象和负荷，核对设备参数和约束，点预检并保存。</span>
+                </div>
+                <div class="manual-flow-card">
+                  <div class="manual-flow-step">第 2 步 · 跑优化</div>
+                  <strong>规划求解 / 扫参</strong>
+                  <span>跑 MILP 求最优设备台数；想看参数变动影响时用批量扫参自动排队算。</span>
+                </div>
+                <div class="manual-flow-card">
+                  <div class="manual-flow-step">第 3 步 · 做校核</div>
+                  <strong>评估 / 可靠性 / 频率</strong>
+                  <span>固定装机后复核经济指标，再跑 N-1/蒙特卡洛可靠性与 8760h 频率稳定校核。</span>
+                </div>
+                <div class="manual-flow-card">
+                  <div class="manual-flow-step">第 4 步 · 出结论</div>
+                  <strong>大屏 / 对比 / 简报</strong>
+                  <span>把几个备选方案摆一起对比，在大屏推演极端天气，最后导出报告或打印简报。</span>
+                </div>
+              </div>
+
+              <h3 id="sec-home">2.2 系统首页（index.html）</h3>
+              <p>打开系统首先看到首页。最上面显示当前已有几个方案、几份评估结果、几个任务正在跑；右侧三个快捷按钮可以直接跳到「软件说明书」「规划大屏」「参数维护」或「进入规划求解」。中间 7 张卡片对应常用功能入口，最底下「最近方案」列出你最近改过的方案，点名字直接进去编辑。</p>
+              <figure class="manual-figure">
+                <div class="manual-figure-frame">
+                  <img src="assets/manual/01-home.png" alt="系统首页界面">
+                  <span class="manual-figure-zoom">点击放大</span>
+                </div>
+                <figcaption><span class="manual-fig-tag">图 2-1</span>系统首页（<code>index.html</code>）：实时数量概览、各功能页面快捷卡片与最近方案直达条。</figcaption>
+              </figure>
+            </section>
+
+            <!-- 第 3 章 -->
+            <section class="manual-section">
+              <h2 id="ch-common-ui"><span class="manual-chapter-num">03</span>界面布局、快捷键与侧边栏操作</h2>
+
+              <h3 id="sec-topbar">3.1 顶部导航栏与右侧工具</h3>
+              <p>所有页面顶部共用一条 <code>44px</code> 紧凑顶栏：左边是系统标题和 8 个主功能页签，右边依次放了 6 个常用小工具：</p>
+              <div class="manual-table-wrap">
+                <table>
+                  <thead>
+                    <tr><th>位置</th><th>图标 / 按钮</th><th>干什么用</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr><td>右 1</td><td><code>Ctrl K</code></td><td>打开全局搜索面板，敲几个字就能跳页面、跳指定方案、换皮肤或切语言。</td></tr>
+                    <tr><td>右 2</td><td><code>• 任务</code></td><td>显示当前后台在跑的任务数量；点开从右侧滑出任务列表，不用离开当前页面就能盯进度或停任务。</td></tr>
+                    <tr><td>右 3</td><td>地球/主题图标</td><td>切换 10 套深色/浅色主题，以及简体中文、英文、俄文三种界面语言。</td></tr>
+                    <tr><td>右 4</td><td>书本图标</td><td>随时打开本软件说明书页面，在线查用法或下载 HTML/PDF。</td></tr>
+                    <tr><td>右 5</td><td>全屏图标</td><td>让当前页面铺满整个屏幕（看大屏或大曲线表时很有用），再点一次或按 <code>Esc</code> 退出。</td></tr>
+                    <tr><td>右 6</td><td>当前用户名</td><td>查看当前账号和角色；管理员可从这里进「用户管理」，普通用户可点退出登录。</td></tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <h3 id="sec-sidebar-6">3.2 侧边栏实用操作（折叠、浮层、调宽、排序）</h3>
+              <p>系统里有两处侧边栏：一是全站通用的<strong>网页目录侧边栏</strong>（鼠标移到浏览器最左边缘会自动滑出，头部可切换“悬浮”或“内嵌”）；二是参数维护、求解、评估、频率等页面里的<strong>左侧方案栏</strong>。为了看宽曲线和大表格时更顺手，侧边栏做了 6 个很实用的细节：</p>
+              <ol>
+                <li><strong>滑动高亮条</strong>：切换方案或目录项时，左侧细蓝/青色竖条会平滑滑到新选中的那一行，视线不容易跟丢。</li>
+                <li><strong>一键缩成 <code>56px</code> 图标条</strong>：点侧栏标题右边的折叠图标，侧栏会收成一列 <code>56px</code> 窄图标，把绝大部分屏幕宽度让给曲线和表格；状态会自动记住，而且右侧图表会自动重绘不留白。</li>
+                <li><strong>分组平滑展开/收起</strong>：网页目录里的 4 个大分组和评估页的方案-结果树点标题就能平滑展开或收起，打开页面时会自动展开当前所在分组。</li>
+                <li><strong>缩窄后悬停弹出菜单</strong>：侧栏缩成 <code>56px</code> 图标条以后，鼠标停在某个方案或目录图标上，右侧会自动浮出完整名称和子列表（在评估页可以直接点选该方案下的某份结果文件），不用先展开侧栏再点。</li>
+                <li><strong>边缘拖拉调宽 &amp; 双击复原</strong>：把鼠标放到侧栏右边缘会亮起一根细线，按住左右拖动可以随便调宽窄；拉到太窄会自动收成图标条；<strong>双击边缘线立刻恢复默认宽度</strong>。</li>
+                <li><strong>拖拽给方案排顺序</strong>：鼠标停在某行方案上，右边会出现 6 个小点（<code>⋮⋮</code>），按住它上下拖就能把常用方案置顶，释放后全站 4 个页面都会记住你的顺序；选中某行后也可以直接按 <code>Alt + ↑ / ↓</code> 挪位置。</li>
+              </ol>
+
+              <figure class="manual-figure">
+                <div class="manual-figure-frame">
+                  <img src="assets/manual/18-sidebar-and-theme.png" alt="侧边栏56px图标条、浮出菜单与主题语言浮层">
+                  <span class="manual-figure-zoom">点击放大</span>
+                </div>
+                <figcaption><span class="manual-fig-tag">图 3-1</span>左侧方案栏收拢为 <code>56px</code> 图标条后悬停弹出菜单，以及顶栏「外观与语言」浮层效果。</figcaption>
+              </figure>
+
+              <h3 id="sec-shortcuts">3.3 常用快捷键</h3>
+              <div class="manual-table-wrap">
+                <table>
+                  <thead>
+                    <tr><th>按键</th><th>在哪能用</th><th>效果</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr><td><code>Ctrl + K</code></td><td>任意页面</td><td>打开全局搜索跳转面板。</td></tr>
+                    <tr><td><code>Ctrl + S</code></td><td>参数维护页</td><td>把当前修改保存到方案工作簿。</td></tr>
+                    <tr><td><code>Ctrl + Z</code> / <code>Ctrl + Y</code></td><td>参数维护页</td><td>撤销或重做刚改过的表格数值和曲线。</td></tr>
+                    <tr><td><code>Alt + ↑</code> / <code>Alt + ↓</code></td><td>方案列表 / 目录分组</td><td>向上或向下移动当前选中项的排序。</td></tr>
+                    <tr><td><code>Esc</code></td><td>任意弹窗或灯箱</td><td>立刻关闭当前弹窗、命令面板或放大图片。</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            <!-- 第 4 章 -->
+            <section class="manual-section">
+              <h2 id="ch-scada"><span class="manual-chapter-num">04</span>规划大屏与极端气象推演（scada.html）</h2>
+
+              <h3 id="sec-scada-overview">4.1 大屏看什么</h3>
+              <p><strong>规划大屏（<code>scada.html</code>）</strong>把一个方案的关键信息摊在一整块屏幕上，适合做项目汇报或会议室投屏（配合右上角全屏按钮效果最好）：</p>
+              <ul>
+                <li><strong>左边</strong>：选定方案的风、光、储、氢、柴规划装机明细，以及度电成本、绿电占比、总费用等核心数字。</li>
+                <li><strong>中间</strong>：风-光-氢-储-柴系统能量流向拓扑和运行趋势，一眼看出谁发得多、谁在存电。</li>
+                <li><strong>右边</strong>：安全与可靠性校核结论，以及和备选方案的简要指标对照。</li>
+              </ul>
+
+              <h3 id="sec-scada-weather">4.2 南极极端气象推演与派生新方案</h3>
+              <p>大屏里专门做了一块<strong>南极极端气象推演</strong>功能。你可以点选内置的极端情景（比如持续极夜无光、强暴风雪风机停机、极寒低温负荷猛增等），或者自己调风速、光照、温度和负荷的缩放比例，页面会马上算出这种极端天气对发电和供电缺口的影响。如果觉得这组极端条件很有代表性，点一下<strong>「生成工况方案」</strong>，系统会自动把它存成一个新方案，接着就能拿去做重新求解或校核。</p>
+              <figure class="manual-figure">
+                <div class="manual-figure-frame">
+                  <img src="assets/manual/02-scada.png" alt="规划大屏界面">
+                  <span class="manual-figure-zoom">点击放大</span>
+                </div>
+                <figcaption><span class="manual-fig-tag">图 4-1</span>规划大屏（<code>scada.html</code>）：装机与成本总览、多能潮流视图及南极极端气象耦合推演区。</figcaption>
+              </figure>
+            </section>
+
+            <!-- 第 5 章 -->
+            <section class="manual-section">
+              <h2 id="ch-planning"><span class="manual-chapter-num">05</span>参数维护（planning.html）</h2>
+
+              <h3 id="sec-planning-scheme">5.1 方案管理与顶部操作栏</h3>
+              <p>所有计算都要从<strong>参数维护</strong>开始。每个方案对应后台 <code>planning_schemes/&lt;方案名&gt;/</code> 里的一个文件夹，核心数据都在 <code>parameters.xlsx</code> 里。</p>
+              <ul>
+                <li><strong>左侧栏</strong>：上面是「新建方案」「删除方案」（删方案会弹确认框，防止误点）；中间是搜索框和方案列表；下面是「修改名称」「复制方案」「分享方案」；最下面一块叫「校验与摘要」，实时告诉你当前方案有没有漏填或填错的地方。</li>
+                <li><strong>顶部一行命令栏</strong>：左边显示当前正在改哪个方案，中间切四个子页签（<strong>时序数据 / 设备参数 / 规划参数 / 方案概览</strong>），右边是「撤销」「重做」「导入」「导出」「预检」「保存」。</li>
+              </ul>
+
+              <div class="manual-callout is-tip">
+                <div class="manual-callout-title">动手跑求解前，养成点一下「预检」的习惯</div>
+                <p>点顶部<strong>「预检」</strong>只需要不到 1 秒，它会帮你提前查一遍常见硬伤：比如设备台数上限加起来够不够顶住最大负荷、开频率约束时有没有配构网储能、电池 SOC 上下限有没有写反。先预检再求解，能少走很多弯路。</p>
+              </div>
+
+              <h3 id="sec-planning-timeseries">5.2 时序数据（全年 8760 小时风、光、温、荷）</h3>
+              <p>「时序数据」上面画曲线，下面列 8760 行明细表，中间那条横杠可以上下拖动调高度：</p>
+              <ul>
+                <li>点曲线按钮切换看<strong>风速（m/s）</strong>、<strong>太阳辐照（W/m²）</strong>、<strong>环境温度（℃）</strong>、<strong>负荷（kW）</strong>。</li>
+                <li>右侧可切<strong>全年 / 指定月 / 指定日</strong>，想看某一天具体几点风大、几点负荷高，切到指定日一目了然。</li>
+                <li>下面表格按 1–12 月分页，直接点进格子改数字，上面曲线会立刻跟着变，改错了按 <code>Ctrl+Z</code> 撤回就行。</li>
+              </ul>
+              <figure class="manual-figure">
+                <div class="manual-figure-frame">
+                  <img src="assets/manual/03-planning-timeseries.png" alt="参数维护时序数据页签">
+                  <span class="manual-figure-zoom">点击放大</span>
+                </div>
+                <figcaption><span class="manual-fig-tag">图 5-1</span>参数维护 · 时序数据：8760 小时曲线查看、时间范围切换和月度数据编辑表。</figcaption>
+              </figure>
+
+              <h3 id="sec-planning-weather">5.3 坐标选择与 NASA POWER 历史气象获取</h3>
+              <p>手头没有气象数据时，点<strong>「坐标选择」</strong>最省事：</p>
+              <ol>
+                <li>在「地名」里输入站名或城市（中英文都行，比如 <code>上海</code> 或 <code>qinling station</code>）点「定位」，或者直接在高德地图 / OpenStreetMap 上点选位置，经纬度会自动填进去。</li>
+                <li>在「年份」填入 2001 到去年之间的任意年份（例如 <code>2025</code>），点<strong>「气象获取」</strong>，后台直接连 NASA POWER 接口拉回全年 8760 小时风速、太阳辐射和环境温度。</li>
+                <li>拉回来以后，弹窗下方立刻画出三条预览曲线并带各自颜色的<strong>真实物理纵坐标</strong>（风速 <code>m/s</code> 在左轴，太阳辐射 <code>W/m²</code> 和环境温度 <code>℃</code> 在右轴，点上方图例可以单独开关任意一条，坐标轴也会跟着自动增减）。</li>
+                <li>核对最大、最小、平均值没问题后，点右上角<strong>「确认」</strong>填入方案，别忘了回主界面再点一下<strong>「保存」</strong>。</li>
+              </ol>
+              <figure class="manual-figure">
+                <div class="manual-figure-frame">
+                  <img src="assets/manual/04-planning-weather-modal.png" alt="坐标选择与NASA POWER气象获取弹窗">
+                  <span class="manual-figure-zoom">点击放大</span>
+                </div>
+                <figcaption><span class="manual-fig-tag">图 5-2</span>坐标选择弹窗：定位南极秦岭站（<code>-74.934, 163.715</code>），拉取 2025 年 8760h 气象并显示多轴预览图。</figcaption>
+              </figure>
+
+              <h3 id="sec-planning-curvegen">5.4 曲线生成与文件导入</h3>
+              <ul>
+                <li><strong>「文件导入」</strong>：手头有 <code>.csv</code> 或 <code>.xlsx</code> 实测表时直接上传，系统自动识别风速、辐射、温度、负荷列，有缺行或坏数会自动用相邻值补齐到 8760 行，弹窗里还能看预览曲线、鼠标拖动微调。</li>
+                <li><strong>「曲线生成」</strong>：没实测负荷曲线时，选「负荷」（也能生成风速、光照），填好最大值、最小值和平均值点生成，虚线是原来的、实线是新生成的，鼠标按住曲线上下拖还能手改局部波形，满意了可以顺手点<strong>「保存模板」</strong>以后复用。</li>
+              </ul>
+              <figure class="manual-figure">
+                <div class="manual-figure-frame">
+                  <img src="assets/manual/05-planning-curve-generator.png" alt="曲线生成弹窗">
+                  <span class="manual-figure-zoom">点击放大</span>
+                </div>
+                <figcaption><span class="manual-fig-tag">图 5-3</span>曲线生成弹窗：支持按统计极值合成风速、光照、负荷曲线，带纵坐标刻度与前后对比。</figcaption>
+              </figure>
+
+              <h3 id="sec-planning-devices">5.5 设备参数表</h3>
+              <p>切到<strong>「设备参数」</strong>，上面可以勾选只看哪几类设备或点快捷按钮直接跳过去。下面分 8 张表管理所有待选设备：柴发、风机、光伏、储能 PCS、储能电池组、电制氢、储氢罐、燃料电池。</p>
+              <ul>
+                <li>表格里的数字框和下拉框直接嵌在格子里，点一下就能改；如果填了负数或越界值，格子会亮红框提醒。</li>
+                <li>每张表都能新增型号行；想删某一行型号时，在那一行的任意位置<strong>点鼠标右键</strong>选删除即可。</li>
+                <li><strong>注意</strong>：如果你打算开启频率安全约束，记得把<code>储能PCS参数</code>里对应型号的「是否构网」设为 <code>1</code>，并核对柴发与构网储能的惯量、调频参数。</li>
+              </ul>
+              <figure class="manual-figure">
+                <div class="manual-figure-frame">
+                  <img src="assets/manual/06-planning-devices.png" alt="设备参数维护页签">
+                  <span class="manual-figure-zoom">点击放大</span>
+                </div>
+                <figcaption><span class="manual-fig-tag">图 5-4</span>参数维护 · 设备参数：按设备类型筛选跳转，直接在表格内修改容量、成本、台数上下限与构网参数。</figcaption>
+              </figure>
+
+              <h3 id="sec-planning-params">5.6 规划参数与频率安全设置</h3>
+              <p><strong>「规划参数」</strong>管的是全站共用参数，分成常规经济参数（折现率、寿命、油价、绿电占比下限、求解时间上限等）、扰动后安全参数、以及频率安全约束。</p>
+              <div class="manual-callout is-warn">
+                <div class="manual-callout-title">关于频率扰动功率 ΔP 的计算方式</div>
+                <p>开启「是否考虑频率安全约束」后，不需要手填固定扰动功率，系统会按每小时负荷和新能源出力自动算：</p>
+                <ul>
+                  <li><strong>跌频场景（功率缺额）</strong>：<code>ΔP_下 = 负荷 × 负荷向上扰动系数 + 新能源可用出力 × 新能源向下扰动系数</code></li>
+                  <li><strong>超频场景（功率盈余）</strong>：<code>ΔP_上 = -负荷 × 负荷向下扰动系数</code></li>
+                </ul>
+                <p>如果把负荷扰动和新能源扰动开关都关成 <code>0</code>，算出来的扰动功率就是 0，频率曲线自然就贴着 50Hz 走直线。</p>
+              </div>
+              <figure class="manual-figure">
+                <div class="manual-figure-frame">
+                  <img src="assets/manual/07-planning-params.png" alt="规划参数维护页签">
+                  <span class="manual-figure-zoom">点击放大</span>
+                </div>
+                <figcaption><span class="manual-fig-tag">图 5-5</span>参数维护 · 规划参数：集中配置经济参数、绿电比例下限、扰动系数与频率安全限值。</figcaption>
+              </figure>
+
+              <h3 id="sec-planning-overview">5.7 方案概览与校验摘要</h3>
+              <p><strong>「方案概览」</strong>把 8760 小时输入数据画成 4 张直方图，顺便汇总待选设备台数范围和关键规划参数；右边「校验与摘要」把当前方案的所有数据问题列成清单，发求解前扫一眼这里心里就有底。</p>
+              <figure class="manual-figure">
+                <div class="manual-figure-frame">
+                  <img src="assets/manual/08-planning-overview.png" alt="方案概览页签">
+                  <span class="manual-figure-zoom">点击放大</span>
+                </div>
+                <figcaption><span class="manual-fig-tag">图 5-6</span>参数维护 · 方案概览：风/光/温/荷分布直方图汇总与右侧校验清单。</figcaption>
+              </figure>
+            </section>
+
+            <!-- 第 6 章 -->
+            <section class="manual-section">
+              <h2 id="ch-optimize"><span class="manual-chapter-num">06</span>规划求解（optimize.html）</h2>
+
+              <h3 id="sec-opt-control">6.1 启动、排队与查看进度</h3>
+              <p>打开<strong>规划求解</strong>，在左侧选好方案，顶部一行直接显示当前状态（未计算 / 排队中 / 计算中 / 已完成）以及开始时间、完成时间、度电成本和绿电占比。</p>
+              <ul>
+                <li>把鼠标移到顶部的<strong>状态胶囊</strong>上，会展开三个操作按钮：<strong>「启动」</strong>（马上开始算）、<strong>「排队」</strong>（按顺序等前面任务算完再算）、<strong>「停止」</strong>（强制中止当前求解）。</li>
+                <li>计算时切到「运行日志」就能实时看到求解器日志、MIP Gap 收敛进度和约束规模，右键日志区可以直接复制文本。</li>
+              </ul>
+
+              <h3 id="sec-opt-results">6.2 看懂 7 个结果分页</h3>
+              <p>求解完成后结果自动存入 <code>opt_results.xlsx</code>，下面 7 个页签分别看不同内容：</p>
+              <ul>
+                <li><strong>结果概览</strong>：左边是各类设备的最优配置台数和装机容量，右边用色条直观看建设/运行成本占比、装机容量占比和柴发/新能源发电量占比。</li>
+                <li><strong>潮流接线图</strong>：把风、光、储、氢、柴和负荷画成接线图，能切「规划配置与年流」和「典型日校核」，一眼看清各支路发了多少、存了多少。</li>
+                <li><strong>经济性指标 / 安全性指标</strong>：分别列出投资、运维、油耗、度电成本、弃电率以及全年频率和安全裕度统计。</li>
+                <li><strong>曲线展示</strong>：左边按小时、日、月、年四种颗粒度列出 40 多条曲线，点哪条右边就画哪条，支持导出 PNG/SVG 图片和 CSV 数据。</li>
+                <li><strong>工程洞察</strong>：自动总结方案里的弃电集中时段、主要花钱大头和可优化方向。</li>
+              </ul>
+              <figure class="manual-figure">
+                <div class="manual-figure-frame">
+                  <img src="assets/manual/09-optimize.png" alt="规划求解界面">
+                  <span class="manual-figure-zoom">点击放大</span>
+                </div>
+                <figcaption><span class="manual-fig-tag">图 6-1</span>规划求解（<code>optimize.html</code>）：单行命令控制栏、结果概览及 7 个结果分析页签。</figcaption>
+              </figure>
+            </section>
+
+            <!-- 第 7 章 -->
+            <section class="manual-section">
+              <h2 id="ch-evaluation"><span class="manual-chapter-num">07</span>方案评估（evaluation.html）</h2>
+
+              <h3 id="sec-eval-tree">7.1 固定装机复核与多版本结果保存</h3>
+              <p>有时候你不想让求解器重新选设备，而是想“假设我就买 4 台风机、2 台柴发、3 套储氢，看看全年跑下来多少钱、够不够用”——这就是<strong>方案评估</strong>的用途。</p>
+              <ul>
+                <li>左侧上半区是<strong>方案-结果二级树</strong>，每个方案下面会列出 <code>opt_results.xlsx</code> 以及你另存的所有评估结果（<code>*_results.xlsx</code>）。</li>
+                <li>左侧下半区是当前选中的装机配置表，改完台数后在顶部状态胶囊点启动即可重新跑运行仿真；算完可以点底部<strong>「保存」「复制」「重命名」「删除」</strong>管理不同版本，或者点<strong>「导出报告」</strong>直接下载图文 Word（<code>.docx</code>）报告。</li>
+                <li>如果底层方案参数后来被改过，页面顶部会出现提示条提醒“当前结果可能已过期”，避免拿旧结果做判断。</li>
+              </ul>
+              <figure class="manual-figure">
+                <div class="manual-figure-frame">
+                  <img src="assets/manual/10-evaluation.png" alt="方案评估界面">
+                  <span class="manual-figure-zoom">点击放大</span>
+                </div>
+                <figcaption><span class="manual-fig-tag">图 7-1</span>方案评估（<code>evaluation.html</code>）：方案-结果二级树、左下角配置表与导出报告按钮、右侧多维指标页。</figcaption>
+              </figure>
+            </section>
+
+            <!-- 第 8 章 -->
+            <section class="manual-section">
+              <h2 id="ch-reliability"><span class="manual-chapter-num">08</span>供电可靠性评估（reliability.html）</h2>
+
+              <h3 id="sec-rel-config">8.1 故障参数填写与可靠性指标</h3>
+              <p>规划求解默认所有设备全年不坏，但现实里风机、柴发、变流器都会出故障。<strong>供电可靠性</strong>页用来模拟“设备随机坏了以后，站里会不会断电、一年大概缺多少小时电”：</p>
+              <ul>
+                <li><strong>左边填参数</strong>：设定仿真年数、随机种子等基本选项，在表格里给柴发、风机、光伏、PCS、电池、制氢和燃料电池填上<strong>强迫停运率 / 故障率</strong>与<strong>平均修复时间（MTTR，小时）</strong>。</li>
+                <li><strong>右边看结果</strong>：启动计算后输出 4 个电力系统常用可靠性指标——<strong>LOLE</strong>（年失负荷期望小时数）、<strong>LOLP</strong>（失负荷概率）、<strong>EENS</strong>（年期望缺供电量 kWh）和<strong>供电可靠率</strong>，同时给出各月缺电分布和薄弱环节分析。</li>
+              </ul>
+              <figure class="manual-figure">
+                <div class="manual-figure-frame">
+                  <img src="assets/manual/11-reliability.png" alt="供电可靠性评估界面">
+                  <span class="manual-figure-zoom">点击放大</span>
+                </div>
+                <figcaption><span class="manual-fig-tag">图 8-1</span>供电可靠性（<code>reliability.html</code>）：左侧元件故障率与仿真配置表，右侧可靠性指标与缺电分布。</figcaption>
+              </figure>
+            </section>
+
+            <!-- 第 9 章 -->
+            <section class="manual-section">
+              <h2 id="ch-frequency"><span class="manual-chapter-num">09</span>频率计算与稳定校核（frequency.html）</h2>
+
+              <h3 id="sec-freq-analysis">9.1 全年 8760h 频率极值与分时暂态曲线</h3>
+              <p><strong>频率计算</strong>专门检查高比例新能源孤网会不会出现“负荷一跳、频率就掉太深”的问题：</p>
+              <ul>
+                <li><strong>全年 8760h 频率检查</strong>：逐小时统计在线柴发和构网储能一共提供了多少等效惯量和一次调频能力，画出全年每小时的最低频率（Nadir）、最高频率（Peak）、稳态频率和最大频率变化率（RoCoF），一眼找出最危险的时刻。</li>
+                <li><strong>单时刻暂态曲线</strong>：想细看某一个危险小时（比如第 4320 小时）扰动后的动态过程，输入小时序号就能画出 0–30 秒内的频率变化波形，验证构网储能和柴发能不能在几秒内把频率拉回来。</li>
+              </ul>
+              <figure class="manual-figure">
+                <div class="manual-figure-frame">
+                  <img src="assets/manual/12-frequency.png" alt="频率计算界面">
+                  <span class="manual-figure-zoom">点击放大</span>
+                </div>
+                <figcaption><span class="manual-fig-tag">图 9-1</span>频率计算（<code>frequency.html</code>）：选择方案结果启动频率校核，查看 8760h 极值曲线与分时动态响应。</figcaption>
+              </figure>
+            </section>
+
+            <!-- 第 10 章 -->
+            <section class="manual-section">
+              <h2 id="ch-sensitivity"><span class="manual-chapter-num">10</span>批量扫参与敏感性分析（sensitivity.html）</h2>
+
+              <h3 id="sec-sens-matrix">10.1 一次改参数、自动排队算一批方案</h3>
+              <p>写报告或做可研时，经常要回答“如果油价涨 20%、30%、50% 会怎样”或者“绿电目标从 70% 提到 95%，度电成本涨多少”。如果手动复制 10 个方案一个个改、一个个跑太费劲，直接用<strong>批量扫参</strong>：</p>
+              <ol>
+                <li>在左侧选定基准方案，挑 1 个（单变量）或 2 个（双变量）要变动的关键参数，填好起始值、终止值和步长。</li>
+                <li>点<strong>「生成并排队」</strong>，后台自动把所有组合派生出来并依次排队求解。</li>
+                <li>算完后右侧表格和曲线会自动汇总每组工况的度电成本、总费用、绿电占比和设备装机变化；鼠标停在顶部「导出」按钮上可以下载 CSV 表格或高清图。</li>
+              </ol>
+              <figure class="manual-figure">
+                <div class="manual-figure-frame">
+                  <img src="assets/manual/13-sensitivity.png" alt="批量扫参界面">
+                  <span class="manual-figure-zoom">点击放大</span>
+                </div>
+                <figcaption><span class="manual-fig-tag">图 10-1</span>批量扫参（<code>sensitivity.html</code>）：左侧配置扫描范围与步长，右侧实时汇总各工况成本与装机变化。</figcaption>
+              </figure>
+            </section>
+
+            <!-- 第 11 章 -->
+            <section class="manual-section">
+              <h2 id="ch-comparison-report"><span class="manual-chapter-num">11</span>结果对比与综合简报（comparison.html / report.html）</h2>
+
+              <h3 id="sec-comparison">11.1 多方案横向对比（comparison.html）</h3>
+              <p><strong>结果对比</strong>可以把多个不同方案、或者同一个方案下不同版本的评估结果拉到同一块页面里并排比：既能看装机台数、投资、运维、度电成本、油耗的明细对照表，也能看年度柱状图，还能把几套方案的逐时/逐日/逐月曲线叠在同一张图上找差异。</p>
+              <figure class="manual-figure">
+                <div class="manual-figure-frame">
+                  <img src="assets/manual/14-comparison.png" alt="结果对比界面">
+                  <span class="manual-figure-zoom">点击放大</span>
+                </div>
+                <figcaption><span class="manual-fig-tag">图 11-1</span>结果对比（<code>comparison.html</code>）：自由勾选多套方案/结果，并排对比关键指标表、年度柱图与运行曲线。</figcaption>
+              </figure>
+
+              <h3 id="sec-report">11.2 综合简报（report.html）</h3>
+              <p><strong>综合简报</strong>把选定方案的装机配置、经济性、绿电比例和校核结论浓缩成一份干净的一页式评审视图，选好方案和结果文件后直接点打印或另存 PDF 就能带进评审会。</p>
+              <figure class="manual-figure">
+                <div class="manual-figure-frame">
+                  <img src="assets/manual/15-report.png" alt="综合简报界面">
+                  <span class="manual-figure-zoom">点击放大</span>
+                </div>
+                <figcaption><span class="manual-fig-tag">图 11-2</span>综合简报（<code>report.html</code>）：面向项目汇报与打印归档的一页式关键结论视图。</figcaption>
+              </figure>
+            </section>
+
+            <!-- 第 12 章 -->
+            <section class="manual-section">
+              <h2 id="ch-tasks-users"><span class="manual-chapter-num">12</span>任务并发与用户诊断（tasks.html / users.html）</h2>
+
+              <h3 id="sec-tasks">12.1 后台任务集中管理（tasks.html）</h3>
+              <p>规划求解、方案评估、频率计算、供电可靠性这 4 类耗时计算全部归口到<strong>任务并发</strong>页统一看管。你可以按分类切换查看哪些在算、哪些在排队、耗时多久，也能直接在这里启动、排队、中止任务，或者点任务名跳回对应结果页。</p>
+              <figure class="manual-figure">
+                <div class="manual-figure-frame">
+                  <img src="assets/manual/16-tasks.png" alt="任务并发页面">
+                  <span class="manual-figure-zoom">点击放大</span>
+                </div>
+                <figcaption><span class="manual-fig-tag">图 12-1</span>任务并发（<code>tasks.html</code>）：4 类计算任务集中监控、筛选与启停调度。</figcaption>
+              </figure>
+
+              <h3 id="sec-users">12.2 用户管理与系统诊断（users.html）</h3>
+              <p>管理员进入<strong>用户与诊断</strong>后有两个页签：「用户管理」用来给团队成员改角色（管理员/普通用户）、重置密码或管理账号；「系统诊断」把本机的 CPU 核数、当前方案数、运行任务数、SSE 连接、缓存条目以及 <code>MOSEK / Gurobi / CPLEX / SciPy</code> 求解器是否就绪清清楚楚列出来，排查环境故障非常快。</p>
+              <figure class="manual-figure">
+                <div class="manual-figure-frame">
+                  <img src="assets/manual/17-users-diagnostics.png" alt="系统健康诊断界面">
+                  <span class="manual-figure-zoom">点击放大</span>
+                </div>
+                <figcaption><span class="manual-fig-tag">图 12-2</span>用户与诊断（<code>users.html</code>）：「系统诊断」分页实时显示求解器状态与服务运行指标。</figcaption>
+              </figure>
+            </section>
+
+            <!-- 第 13 章：实战示例教学（6 套案例 · 26 步，每步带真实截图） -->
+            <section class="manual-section">
+              <h2 id="ch-tutorials"><span class="manual-chapter-num">13</span>实战示例教学（6 套案例 · 26 步，每步带图）</h2>
+              <p>光看功能说明不如照着跑一遍。下面准备了 <strong>6 套</strong>最常见的实战操作教程，一共 <strong>26 步</strong>，<strong>每一步都附有真实界面截图</strong>（在线看时点图片可以放大）。照着做完案例 1，基本就能独立上手干活。</p>
+
+              <!-- 示例教学 1 -->
+              <div class="manual-tutorial">
+                <div class="manual-tutorial-head">
+                  <h3 id="tut-1" class="manual-tutorial-title" style="border:0;padding:0;margin:0;">示例教学 1：从零建一个「南极秦岭站」联合规划方案并完成求解</h3>
+                  <div class="manual-tutorial-tags">
+                    <span class="manual-pill">适合：<strong>新手入门</strong></span>
+                    <span class="manual-pill">共 <strong>7 步 7 图</strong></span>
+                  </div>
+                </div>
+                <p><strong>要做什么</strong>：给南极秦岭站（纬度 <code>-74.934</code>，经度 <code>163.715</code>）建一套 2025 年气象数据的新方案，要求绿电占比 <code>≥ 80%</code>，跑完优化并看懂潮流接线图。</p>
+                <ol class="manual-step-list">
+                  <li class="manual-step-item">
+                    <span class="manual-step-num">1</span>
+                    <div class="manual-step-body">
+                      <strong>点「新建方案」起个名字</strong>
+                      <p>进「参数维护」（<code>planning.html</code>），点左上角<strong>「新建方案」</strong>，在弹出的框里输入 <code>qinling_2025_base</code> 点确定，系统会自动复制一套默认设备表建好新方案。</p>
+                      <figure class="manual-figure manual-step-figure">
+                        <div class="manual-figure-frame"><img src="assets/manual/tut1-01-create-scheme.png" alt="示例1步骤1：新建方案弹窗"><span class="manual-figure-zoom">点击放大</span></div>
+                        <figcaption><span class="manual-fig-tag">图 13-1</span>示例 1 · 步骤 1：点击左上角「新建方案」后弹出的命名对话框。</figcaption>
+                      </figure>
+                    </div>
+                  </li>
+                  <li class="manual-step-item">
+                    <span class="manual-step-num">2</span>
+                    <div class="manual-step-body">
+                      <strong>点「坐标选择」拉取秦岭站 2025 年全年气象</strong>
+                      <p>在「时序数据」页点<strong>「坐标选择」</strong>；填纬度 <code>-74.934</code>、经度 <code>163.715</code>（或者在地名框敲 <code>qinling station</code> 点定位）、年份填 <code>2025</code>，点<strong>「气象获取」</strong>。等 5–8 秒状态变绿后看下方预览图：5–8 月极夜辐射为 0、平均风速约 <code>8.7 m/s</code>、最低温约 <code>-39.5 ℃</code>。确认无误点右上角<strong>「确认」</strong>。</p>
+                      <figure class="manual-figure manual-step-figure">
+                        <div class="manual-figure-frame"><img src="assets/manual/04-planning-weather-modal.png" alt="示例1步骤2：坐标选择与NASA POWER气象获取"><span class="manual-figure-zoom">点击放大</span></div>
+                        <figcaption><span class="manual-fig-tag">图 13-2</span>示例 1 · 步骤 2：获取 2025 年秦岭站 8760h 气象后，底部展示带三纵坐标的预览曲线。</figcaption>
+                      </figure>
+                    </div>
+                  </li>
+                  <li class="manual-step-item">
+                    <span class="manual-step-num">3</span>
+                    <div class="manual-step-body">
+                      <strong>点「曲线生成」造一条 8760h 负荷曲线</strong>
+                      <p>点工具栏<strong>「曲线生成」</strong>，切到<strong>「负荷」</strong>标签，模式选「随机曲线」，最大值填 <code>320</code>、最小值填 <code>85</code>、平均值填 <code>180</code>，点<strong>「生成负荷曲线」</strong>看下方虚线（原来）和实线（新生成）对比，满意后点右上角<strong>「确认」</strong>。</p>
+                      <figure class="manual-figure manual-step-figure">
+                        <div class="manual-figure-frame"><img src="assets/manual/tut1-03-load-curve-gen.png" alt="示例1步骤3：负荷曲线生成预览"><span class="manual-figure-zoom">点击放大</span></div>
+                        <figcaption><span class="manual-fig-tag">图 13-3</span>示例 1 · 步骤 3：在「曲线生成」弹窗中切换负荷模式并合成新负荷曲线。</figcaption>
+                      </figure>
+                    </div>
+                  </li>
+                  <li class="manual-step-item">
+                    <span class="manual-step-num">4</span>
+                    <div class="manual-step-body">
+                      <strong>切到「设备参数」查一遍台数上限和构网储能</strong>
+                      <p>点顶部<strong>「设备参数」</strong>，确认风机、光伏、储能 PCS、电池组、制氢/储氢/燃料电池和柴发的台数上限别卡太死（比如柴发上限 ≥ 3、风机上限 ≥ 10），并且确认至少有一款储能 PCS 的<strong>是否构网 = 1</strong>。</p>
+                      <figure class="manual-figure manual-step-figure">
+                        <div class="manual-figure-frame"><img src="assets/manual/06-planning-devices.png" alt="示例1步骤4：核对设备参数表"><span class="manual-figure-zoom">点击放大</span></div>
+                        <figcaption><span class="manual-fig-tag">图 13-4</span>示例 1 · 步骤 4：在设备参数表内核对各类待选设备容量、单价、台数上限与构网开关。</figcaption>
+                      </figure>
+                    </div>
+                  </li>
+                  <li class="manual-step-item">
+                    <span class="manual-step-num">5</span>
+                    <div class="manual-step-body">
+                      <strong>切到「规划参数」设绿电下限，先「保存」再点「预检」</strong>
+                      <p>切到<strong>「规划参数」</strong>，把「绿色电量占比下限」改成 <code>0.8</code>，按 <code>Ctrl+S</code> 保存；再点顶部<strong>「预检」</strong>，看到可行性检查全部通过再往下走。</p>
+                      <figure class="manual-figure manual-step-figure">
+                        <div class="manual-figure-frame"><img src="assets/manual/tut1-05-precheck.png" alt="示例1步骤5：规划参数与求解预检"><span class="manual-figure-zoom">点击放大</span></div>
+                        <figcaption><span class="manual-fig-tag">图 13-5</span>示例 1 · 步骤 5：设好规划约束后点击「预检」提前排查不可行隐患。</figcaption>
+                      </figure>
+                    </div>
+                  </li>
+                  <li class="manual-step-item">
+                    <span class="manual-step-num">6</span>
+                    <div class="manual-step-body">
+                      <strong>去「规划求解」悬停状态胶囊点「启动」</strong>
+                      <p>点顶栏<strong>「规划求解」</strong>（<code>optimize.html</code>），左边选中刚才建好的方案，把鼠标停在顶部状态胶囊上，在展开的 3 个按钮里点<strong>「启动」</strong>（或点「排队」顺序执行）。</p>
+                      <figure class="manual-figure manual-step-figure">
+                        <div class="manual-figure-frame"><img src="assets/manual/tut1-06-opt-hub.png" alt="示例1步骤6：规划求解状态胶囊展开操作栏"><span class="manual-figure-zoom">点击放大</span></div>
+                        <figcaption><span class="manual-fig-tag">图 13-6</span>示例 1 · 步骤 6：鼠标移至规划求解状态胶囊，展开「启动 / 排队 / 停止」悬浮按钮条。</figcaption>
+                      </figure>
+                    </div>
+                  </li>
+                  <li class="manual-step-item">
+                    <span class="manual-step-num">7</span>
+                    <div class="manual-step-body">
+                      <strong>切到「潮流接线图」和曲线页看结果</strong>
+                      <p>算完后，点<strong>「潮流接线图」</strong>看风、光、氢、储、柴怎么给负荷供电、全年各支路流了多少电；再切到「结果概览」看每种设备买了多少台、度电成本是多少，整套基础流程就跑通了。</p>
+                      <figure class="manual-figure manual-step-figure">
+                        <div class="manual-figure-frame"><img src="assets/manual/tut1-07-opt-topology.png" alt="示例1步骤7：规划求解潮流接线图"><span class="manual-figure-zoom">点击放大</span></div>
+                        <figcaption><span class="manual-fig-tag">图 13-7</span>示例 1 · 步骤 7：在「潮流接线图」分页直观核对规划装机与各支路能量流向。</figcaption>
+                      </figure>
+                    </div>
+                  </li>
+                </ol>
+              </div>
+
+              <!-- 示例教学 2 -->
+              <div class="manual-tutorial">
+                <div class="manual-tutorial-head">
+                  <h3 id="tut-2" class="manual-tutorial-title" style="border:0;padding:0;margin:0;">示例教学 2：模拟极夜暴风雪冲击，顺着做完评估、可靠性与频率校核</h3>
+                  <div class="manual-tutorial-tags">
+                    <span class="manual-pill">适合：<strong>安全校核</strong></span>
+                    <span class="manual-pill">共 <strong>5 步 5 图</strong></span>
+                  </div>
+                </div>
+                <p><strong>要做什么</strong>：拿刚算出来的设备方案，看看碰上南极极端暴风雪和极寒天气时，会不会缺电、频率稳不稳。</p>
+                <ol class="manual-step-list">
+                  <li class="manual-step-item">
+                    <span class="manual-step-num">1</span>
+                    <div class="manual-step-body">
+                      <strong>在「规划大屏」选极端气象工况做实时推演</strong>
+                      <p>进<strong>「规划大屏」</strong>（<code>scada.html</code>），在南极极端气象区域点选极端天气预设（如暴风雪或持续极夜），看界面实时刷新的发电降额和供需压力；需要留档继续算的话，点「生成工况方案」存成一个独立方案。</p>
+                      <figure class="manual-figure manual-step-figure">
+                        <div class="manual-figure-frame"><img src="assets/manual/tut2-01-scada-extreme.png" alt="示例2步骤1：规划大屏极端气象推演"><span class="manual-figure-zoom">点击放大</span></div>
+                        <figcaption><span class="manual-fig-tag">图 13-8</span>示例 2 · 步骤 1：在规划大屏切换南极极端气象情景，实时查看对风光出力与负荷平衡的冲击。</figcaption>
+                      </figure>
+                    </div>
+                  </li>
+                  <li class="manual-step-item">
+                    <span class="manual-step-num">2</span>
+                    <div class="manual-step-body">
+                      <strong>进「方案评估」固定装机台数重跑运行评估</strong>
+                      <p>进<strong>「方案评估」</strong>（<code>evaluation.html</code>），在左边树里选中方案，把左下角配置表里的设备台数核对成你待校核的那一套，点顶部状态胶囊开跑；算完可另存结果文件或直接点「导出报告」出 Word。</p>
+                      <figure class="manual-figure manual-step-figure">
+                        <div class="manual-figure-frame"><img src="assets/manual/10-evaluation.png" alt="示例2步骤2：方案评估总览"><span class="manual-figure-zoom">点击放大</span></div>
+                        <figcaption><span class="manual-fig-tag">图 13-9</span>示例 2 · 步骤 2：在方案评估页固定装机复核成本、容量与电量构成，并管理多份结果。</figcaption>
+                      </figure>
+                    </div>
+                  </li>
+                  <li class="manual-step-item">
+                    <span class="manual-step-num">3</span>
+                    <div class="manual-step-body">
+                      <strong>看评估里的「潮流接线图」确认极端日供需平衡</strong>
+                      <p>在方案评估页切到<strong>「潮流接线图」</strong>，对比「规划配置与年流」和「典型日校核」，确认无光、大风时段储能和燃料电池的出力都在安全范围内。</p>
+                      <figure class="manual-figure manual-step-figure">
+                        <div class="manual-figure-frame"><img src="assets/manual/tut2-03-eval-topology.png" alt="示例2步骤3：方案评估潮流接线图"><span class="manual-figure-zoom">点击放大</span></div>
+                        <figcaption><span class="manual-fig-tag">图 13-10</span>示例 2 · 步骤 3：查看评估页「潮流接线图」，核对年流与典型日各支路能量流向。</figcaption>
+                      </figure>
+                    </div>
+                  </li>
+                  <li class="manual-step-item">
+                    <span class="manual-step-num">4</span>
+                    <div class="manual-step-body">
+                      <strong>去「供电可靠性」算设备故障后的缺电风险</strong>
+                      <p>进<strong>「供电可靠性」</strong>（<code>reliability.html</code>），在左边设备表把低温易损设备（如风机、柴发）的故障率或修复时间适当调严，点状态胶囊启动仿真，重点看右边的 <code>LOLE</code>（年缺电小时）和 <code>EENS</code>（年缺电量）。</p>
+                      <figure class="manual-figure manual-step-figure">
+                        <div class="manual-figure-frame"><img src="assets/manual/11-reliability.png" alt="示例2步骤4：供电可靠性参数表与指标"><span class="manual-figure-zoom">点击放大</span></div>
+                        <figcaption><span class="manual-fig-tag">图 13-11</span>示例 2 · 步骤 4：填写元件故障率与修复时间并运行 N-1 / 蒙特卡洛可靠性仿真。</figcaption>
+                      </figure>
+                    </div>
+                  </li>
+                  <li class="manual-step-item">
+                    <span class="manual-step-num">5</span>
+                    <div class="manual-step-body">
+                      <strong>去「频率计算」查全年最低频率与 30 秒暂态波形</strong>
+                      <p>进<strong>「频率计算」</strong>（<code>frequency.html</code>），选中同一份评估结果启动校核；若发现某个小时的最低频率（Nadir）逼近 49.5 Hz，就在下方输入该小时序号看 0–30s 暂态曲线，必要时回到参数维护多配 1 台构网储能再复算。</p>
+                      <figure class="manual-figure manual-step-figure">
+                        <div class="manual-figure-frame"><img src="assets/manual/12-frequency.png" alt="示例2步骤5：频率计算界面"><span class="manual-figure-zoom">点击放大</span></div>
+                        <figcaption><span class="manual-fig-tag">图 13-12</span>示例 2 · 步骤 5：核查 8760h 频率极值包络与高风险时刻的暂态响应曲线。</figcaption>
+                      </figure>
+                    </div>
+                  </li>
+                </ol>
+              </div>
+
+              <!-- 示例教学 3 -->
+              <div class="manual-tutorial">
+                <div class="manual-tutorial-head">
+                  <h3 id="tut-3" class="manual-tutorial-title" style="border:0;padding:0;margin:0;">示例教学 3：批量扫参找成本拐点 + 盯任务进度 + 多方案对比与出简报</h3>
+                  <div class="manual-tutorial-tags">
+                    <span class="manual-pill">适合：<strong>方案比选</strong></span>
+                    <span class="manual-pill">共 <strong>4 步 4 图</strong></span>
+                  </div>
+                </div>
+                <p><strong>要做什么</strong>：一次性算清绿电占比 <code>60% / 70% / 80% / 90% / 95%</code> 五档方案的花费变化，挑出最划算的一档并打印简报。</p>
+                <ol class="manual-step-list">
+                  <li class="manual-step-item">
+                    <span class="manual-step-num">1</span>
+                    <div class="manual-step-body">
+                      <strong>在「批量扫参」配好变量范围一键排队</strong>
+                      <p>进<strong>「批量扫参」</strong>（<code>sensitivity.html</code>），选好基准方案，参数选「绿色电量占比下限」，设好起止值和步长，点<strong>「生成并排队」</strong>，系统会自动生成 5 个子方案送进后台队列。</p>
+                      <figure class="manual-figure manual-step-figure">
+                        <div class="manual-figure-frame"><img src="assets/manual/13-sensitivity.png" alt="示例3步骤1：批量扫参配置"><span class="manual-figure-zoom">点击放大</span></div>
+                        <figcaption><span class="manual-fig-tag">图 13-13</span>示例 3 · 步骤 1：在批量扫参左侧配置扫描参数与步长，右侧查看汇总表和趋势图。</figcaption>
+                      </figure>
+                    </div>
+                  </li>
+                  <li class="manual-step-item">
+                    <span class="manual-step-num">2</span>
+                    <div class="manual-step-body">
+                      <strong>点顶栏「• 任务」滑出抽屉随时盯进度</strong>
+                      <p>不用死守在扫参页，随时点顶栏右上角<strong>「• 任务」</strong>胶囊，右边滑出的任务抽屉会列出所有正在算和排队的任务，想停哪个直接点停止就行。</p>
+                      <figure class="manual-figure manual-step-figure">
+                        <div class="manual-figure-frame"><img src="assets/manual/tut3-02-task-drawer.png" alt="示例3步骤2：全局任务监控滑出抽屉"><span class="manual-figure-zoom">点击放大</span></div>
+                        <figcaption><span class="manual-fig-tag">图 13-14</span>示例 3 · 步骤 2：点击顶栏「• 任务」胶囊展开右侧全局任务抽屉，随时查看进度。</figcaption>
+                      </figure>
+                    </div>
+                  </li>
+                  <li class="manual-step-item">
+                    <span class="manual-step-num">3</span>
+                    <div class="manual-step-body">
+                      <strong>去「结果对比」把几个代表方案放一起比</strong>
+                      <p>全部算完后进<strong>「结果对比」</strong>（<code>comparison.html</code>），把 70%、80%、90% 三个代表方案加进来，并排比对投资、油耗、度电成本、年度柱图和极夜期间的出力曲线。</p>
+                      <figure class="manual-figure manual-step-figure">
+                        <div class="manual-figure-frame"><img src="assets/manual/14-comparison.png" alt="示例3步骤3：多方案结果对比"><span class="manual-figure-zoom">点击放大</span></div>
+                        <figcaption><span class="manual-fig-tag">图 13-15</span>示例 3 · 步骤 3：在结果对比页并排比较不同绿电档位方案的经济指标和曲线。</figcaption>
+                      </figure>
+                    </div>
+                  </li>
+                  <li class="manual-step-item">
+                    <span class="manual-step-num">4</span>
+                    <div class="manual-step-body">
+                      <strong>去「综合简报」选中定稿方案直接打印</strong>
+                      <p>拍板推荐方案后，进<strong>「综合简报」</strong>（<code>report.html</code>），选定该方案与结果文件，核对一页式指标和结论，点打印或另存 PDF 即可归档汇报。</p>
+                      <figure class="manual-figure manual-step-figure">
+                        <div class="manual-figure-frame"><img src="assets/manual/15-report.png" alt="示例3步骤4：综合简报打印视图"><span class="manual-figure-zoom">点击放大</span></div>
+                        <figcaption><span class="manual-fig-tag">图 13-16</span>示例 3 · 步骤 4：在综合简报页预览浓缩指标并打印/导出评审材料。</figcaption>
+                      </figure>
+                    </div>
+                  </li>
+                </ol>
+              </div>
+
+              <!-- 示例教学 4 -->
+              <div class="manual-tutorial">
+                <div class="manual-tutorial-head">
+                  <h3 id="tut-4" class="manual-tutorial-title" style="border:0;padding:0;margin:0;">示例教学 4：导入现场实测 Excel/CSV 时序数据并排查局部坏数</h3>
+                  <div class="manual-tutorial-tags">
+                    <span class="manual-pill">适合：<strong>实测数据建模</strong></span>
+                    <span class="manual-pill">共 <strong>3 步 3 图</strong></span>
+                  </div>
+                </div>
+                <p><strong>要做什么</strong>：把现场导出的 <code>.xlsx</code> 或 <code>.csv</code> 实测记录导入方案，放大某个月份找出传感器毛刺并顺手修掉，最后检查直方图分布。</p>
+                <ol class="manual-step-list">
+                  <li class="manual-step-item">
+                    <span class="manual-step-num">1</span>
+                    <div class="manual-step-body">
+                      <strong>点「文件导入」上传实测表并核对多轴预览</strong>
+                      <p>在「参数维护 → 时序数据」点<strong>「文件导入」</strong>，点「打开文件」选中你的 <code>.xlsx</code> 或 <code>.csv</code>。系统会自动识别列名并补齐缺行，弹窗里直接预览风/光/温/荷曲线与下方表格，没问题就点「确认」。</p>
+                      <figure class="manual-figure manual-step-figure">
+                        <div class="manual-figure-frame"><img src="assets/manual/tut4-01-import-modal.png" alt="示例4步骤1：导入曲线弹窗"><span class="manual-figure-zoom">点击放大</span></div>
+                        <figcaption><span class="manual-fig-tag">图 13-17</span>示例 4 · 步骤 1：「导入曲线」弹窗支持 Excel/CSV 自动匹配列名与曲线预览。</figcaption>
+                      </figure>
+                    </div>
+                  </li>
+                  <li class="manual-step-item">
+                    <span class="manual-step-num">2</span>
+                    <div class="manual-step-body">
+                      <strong>切到「指定月」放大细查曲线并直接改表</strong>
+                      <p>回到主界面「时序数据」，点右上角<strong>「指定月」</strong>并挑月份（如 1 月），曲线会按单月放大展开；看到明显异常的尖峰，直接在下方月度数据表里点进单元格改掉，按 <code>Ctrl+S</code> 保存。</p>
+                      <figure class="manual-figure manual-step-figure">
+                        <div class="manual-figure-frame"><img src="assets/manual/tut4-02-month-filter.png" alt="示例4步骤2：指定月精细时序曲线"><span class="manual-figure-zoom">点击放大</span></div>
+                        <figcaption><span class="manual-fig-tag">图 13-18</span>示例 4 · 步骤 2：切换「指定月」查看放大后的局部曲线并核对下方数据表。</figcaption>
+                      </figure>
+                    </div>
+                  </li>
+                  <li class="manual-step-item">
+                    <span class="manual-step-num">3</span>
+                    <div class="manual-step-body">
+                      <strong>切到「方案概览」扫一眼 4 张直方图和右侧校验</strong>
+                      <p>点<strong>「方案概览」</strong>，看风速、太阳辐照、环境温度、负荷 4 张直方图有没有超出常识的离群值，顺便确认右侧「校验与摘要」没有任何报错提醒。</p>
+                      <figure class="manual-figure manual-step-figure">
+                        <div class="manual-figure-frame"><img src="assets/manual/08-planning-overview.png" alt="示例4步骤3：方案概览直方图"><span class="manual-figure-zoom">点击放大</span></div>
+                        <figcaption><span class="manual-fig-tag">图 13-19</span>示例 4 · 步骤 3：在「方案概览」通过直方图与校验清单确认导入数据无异常。</figcaption>
+                      </figure>
+                    </div>
+                  </li>
+                </ol>
+              </div>
+
+              <!-- 示例教学 5 -->
+              <div class="manual-tutorial">
+                <div class="manual-tutorial-head">
+                  <h3 id="tut-5" class="manual-tutorial-title" style="border:0;padding:0;margin:0;">示例教学 5：顺手的界面效率技巧（缩侧栏、呼目录、Ctrl+K 与浅色投屏）</h3>
+                  <div class="manual-tutorial-tags">
+                    <span class="manual-pill">适合：<strong>日常提效</strong></span>
+                    <span class="manual-pill">共 <strong>4 步 4 图</strong></span>
+                  </div>
+                </div>
+                <p><strong>要做什么</strong>：掌握这套系统里最省鼠标的几个界面小技巧，看宽曲线、切页面、做投影汇报都更快。</p>
+                <ol class="manual-step-list">
+                  <li class="manual-step-item">
+                    <span class="manual-step-num">1</span>
+                    <div class="manual-step-body">
+                      <strong>把左侧方案栏收成 <code>56px</code> 图标条，悬停秒切方案</strong>
+                      <p>看宽表格或 8760h 曲线嫌左边占地方时，点「方案列表」右边的小折叠图标把它收成 <code>56px</code> 窄条；鼠标停在图标上右侧会自动弹出方案名和结果菜单，不用展开也能直接切换。</p>
+                      <figure class="manual-figure manual-step-figure">
+                        <div class="manual-figure-frame"><img src="assets/manual/18-sidebar-and-theme.png" alt="示例5步骤1：56px图标条与浮出菜单"><span class="manual-figure-zoom">点击放大</span></div>
+                        <figcaption><span class="manual-fig-tag">图 13-20</span>示例 5 · 步骤 1：左侧收拢为 <code>56px</code> 图标条后悬停弹出菜单，同步展示外观与语言浮层。</figcaption>
+                      </figure>
+                    </div>
+                  </li>
+                  <li class="manual-step-item">
+                    <span class="manual-step-num">2</span>
+                    <div class="manual-step-body">
+                      <strong>把鼠标移到最左边呼出「网页目录」内嵌侧栏</strong>
+                      <p>鼠标贴近浏览器最左边缘会滑出全站「网页目录」，点头部<strong>「内嵌」</strong>可常驻左侧；分组支持平滑展开/收起和拖拽调序，拖右侧边缘还能自由调宽窄。</p>
+                      <figure class="manual-figure manual-step-figure">
+                        <div class="manual-figure-frame"><img src="assets/manual/tut5-02-global-nav-tree.png" alt="示例5步骤2：全局网页目录侧边栏内嵌态"><span class="manual-figure-zoom">点击放大</span></div>
+                        <figcaption><span class="manual-fig-tag">图 13-21</span>示例 5 · 步骤 2：将全局网页目录切换为「内嵌」模式，快速跨模块跳转。</figcaption>
+                      </figure>
+                    </div>
+                  </li>
+                  <li class="manual-step-item">
+                    <span class="manual-step-num">3</span>
+                    <div class="manual-step-body">
+                      <strong>按 <code>Ctrl + K</code> 敲字直达页面、方案或主题</strong>
+                      <p>懒得找菜单时直接按 <code>Ctrl + K</code>，输入“规划”、某个方案名或者主题名，按回车直接跳转，比用鼠标点快得多。</p>
+                      <figure class="manual-figure manual-step-figure">
+                        <div class="manual-figure-frame"><img src="assets/manual/tut5-03-cmd-palette.png" alt="示例5步骤3：Ctrl+K全局快捷命令面板"><span class="manual-figure-zoom">点击放大</span></div>
+                        <figcaption><span class="manual-fig-tag">图 13-22</span>示例 5 · 步骤 3：按下 <code>Ctrl+K</code> 输入关键词即时过滤页面、方案与主题。</figcaption>
+                      </figure>
+                    </div>
+                  </li>
+                  <li class="manual-step-item">
+                    <span class="manual-step-num">4</span>
+                    <div class="manual-step-body">
+                      <strong>开会投影时一键切「冰川月白」浅色主题</strong>
+                      <p>会议室灯光亮、深色界面投影发暗时，点顶栏外观图标换成「冰川月白」等浅色皮肤，所有图表、表格和侧栏会跟着一起变清爽，再点旁边全屏图标就能直接讲方案。</p>
+                      <figure class="manual-figure manual-step-figure">
+                        <div class="manual-figure-frame"><img src="assets/manual/tut5-04-light-theme.png" alt="示例5步骤4：浅色主题冰川月白"><span class="manual-figure-zoom">点击放大</span></div>
+                        <figcaption><span class="manual-fig-tag">图 13-23</span>示例 5 · 步骤 4：切换至浅色主题「冰川月白」后的清晰高对比界面效果。</figcaption>
+                      </figure>
+                    </div>
+                  </li>
+                </ol>
+              </div>
+
+              <!-- 示例教学 6 -->
+              <div class="manual-tutorial">
+                <div class="manual-tutorial-head">
+                  <h3 id="tut-6" class="manual-tutorial-title" style="border:0;padding:0;margin:0;">示例教学 6：多人协作分享、账号权限与求解器环境自检</h3>
+                  <div class="manual-tutorial-tags">
+                    <span class="manual-pill">适合：<strong>团队与运维</strong></span>
+                    <span class="manual-pill">共 <strong>3 步 3 图</strong></span>
+                  </div>
+                </div>
+                <p><strong>要做什么</strong>：把方案安全地共享给同事、管理课题组账号权限，以及新机器部署后快速确认求解器装对了没有。</p>
+                <ol class="manual-step-list">
+                  <li class="manual-step-item">
+                    <span class="manual-step-num">1</span>
+                    <div class="manual-step-body">
+                      <strong>点「分享方案」授权同事，或点「导出」打包 ZIP 发送</strong>
+                      <p>在「参数维护」左下角点<strong>「分享方案」</strong>可以把当前方案共享给同台服务器上的其他账号；如果同事在另一台电脑上用，点顶部<strong>「导出」</strong>会打成一个标准 <code>.zip</code> 文件，对方点「导入」即可原样还原。</p>
+                      <figure class="manual-figure manual-step-figure">
+                        <div class="manual-figure-frame"><img src="assets/manual/tut6-01-share-modal.png" alt="示例6步骤1：方案分享操作"><span class="manual-figure-zoom">点击放大</span></div>
+                        <figcaption><span class="manual-fig-tag">图 13-24</span>示例 6 · 步骤 1：在参数维护左下角点击「分享方案」管理协作权限或通过顶部「导出」迁移方案。</figcaption>
+                      </figure>
+                    </div>
+                  </li>
+                  <li class="manual-step-item">
+                    <span class="manual-step-num">2</span>
+                    <div class="manual-step-body">
+                      <strong>在「用户与诊断 → 用户管理」分配角色与重置密码</strong>
+                      <p>管理员进<strong>「用户与诊断」</strong>（<code>users.html</code>），在「用户管理」页签能看到所有注册成员，直接在表格下拉框里切「管理员 / 普通用户」角色或处理账号。</p>
+                      <figure class="manual-figure manual-step-figure">
+                        <div class="manual-figure-frame"><img src="assets/manual/tut6-02-users-manage.png" alt="示例6步骤2：用户管理表"><span class="manual-figure-zoom">点击放大</span></div>
+                        <figcaption><span class="manual-fig-tag">图 13-25</span>示例 6 · 步骤 2：在「用户管理」页签维护团队成员账号与权限角色。</figcaption>
+                      </figure>
+                    </div>
+                  </li>
+                  <li class="manual-step-item">
+                    <span class="manual-step-num">3</span>
+                    <div class="manual-step-body">
+                      <strong>切到「系统诊断」一键确认求解器与服务状态</strong>
+                      <p>换电脑部署或遇到算不动时，切到「系统诊断」页签，看顶部 5 项运行指标和下方求解器检测列表，几秒就能确认 <code>MOSEK / Gurobi / CPLEX / SciPy</code> 哪个可用、服务是否正常。</p>
+                      <figure class="manual-figure manual-step-figure">
+                        <div class="manual-figure-frame"><img src="assets/manual/17-users-diagnostics.png" alt="示例6步骤3：系统健康诊断"><span class="manual-figure-zoom">点击放大</span></div>
+                        <figcaption><span class="manual-fig-tag">图 13-26</span>示例 6 · 步骤 3：在「系统诊断」页签检查求解器可用性、任务队列与服务健康度。</figcaption>
+                      </figure>
+                    </div>
+                  </li>
+                </ol>
+              </div>
+            </section>
+
+            <!-- 第 14 章：指标口径、文件与 FAQ -->
+            <section class="manual-section">
+              <h2 id="ch-appendix"><span class="manual-chapter-num">14</span>常用指标口径、数据文件与常见问题</h2>
+
+              <h3 id="sec-glossary">14.1 常用指标速查</h3>
+              <div class="manual-table-wrap">
+                <table>
+                  <thead>
+                    <tr><th>指标</th><th>简写</th><th>单位</th><th>通俗解释</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr><td>度电成本</td><td><code>LCOE</code></td><td>元 / kWh</td><td>设备折旧投资加上全年运行和买油费用，除以全年实际供出去的总电量，越低越省钱。</td></tr>
+                    <tr><td>绿色电量占比</td><td><code>Renewable Share</code></td><td>%</td><td>风电和光伏真正用掉的电量占总用电量的比例，越高说明越少烧柴油。</td></tr>
+                    <tr><td>弃风弃光率</td><td><code>Curtailment</code></td><td>%</td><td>风大太阳好但电池和储氢罐已经满了、不得不浪费掉的风光电量比例。</td></tr>
+                    <tr><td>年失负荷小时</td><td><code>LOLE</code></td><td>h / 年</td><td>算上设备故障后，一年里平均有几个小时供不上全部负荷，越小越稳。</td></tr>
+                    <tr><td>年期望缺电量</td><td><code>EENS</code></td><td>kWh / 年</td><td>可靠性仿真算出来的全年平均缺电总量。</td></tr>
+                    <tr><td>频率最低点</td><td><code>Nadir</code></td><td>Hz</td><td>突然丢出力或突加负荷后频率往下掉到的最低点，不能低于设定红线（通常 49.5 Hz）。</td></tr>
+                    <tr><td>频率变化率</td><td><code>RoCoF</code></td><td>Hz / s</td><td>扰动刚发生那一刻频率掉得有多快，取决于在线柴发和构网储能的总惯量。</td></tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <h3 id="sec-files-env">14.2 数据文件存放与常用启动变量</h3>
+              <div class="manual-table-wrap">
+                <table>
+                  <thead>
+                    <tr><th>文件 / 环境变量</th><th>说明</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr><td><code>planning_schemes/&lt;方案名&gt;/parameters.xlsx</code></td><td>方案所有输入参数（8 类设备表、规划参数表、8760h 时序表）。</td></tr>
+                    <tr><td><code>planning_schemes/&lt;方案名&gt;/opt_results.xlsx</code></td><td>规划求解默认输出结果；方案评估另存为 <code>*_results.xlsx</code>。</td></tr>
+                    <tr><td><code>POWER_PLAN_LOCAL_AUTH_BYPASS=1</code></td><td>单机本地免登录开关，直接以管理员身份打开网页。</td></tr>
+                    <tr><td><code>POWER_PLAN_VENV=/path/to/venv</code></td><td>指定装有 MOSEK/Gurobi 等求解器的 Python 虚拟环境路径。</td></tr>
+                    <tr><td><code>POWER_PLAN_AMAP_KEY=...</code></td><td>可选配置高德地图 Web Key，提高国内中文地名定位准度。</td></tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <h3 id="sec-faq">14.3 常见问题排查</h3>
+              <div class="manual-callout is-warn">
+                <div class="manual-callout-title">问 1：求解提示“不可行（Infeasible）”怎么查？</div>
+                <p>先回参数维护点一次<strong>「预检」</strong>，然后重点查四处：① 各类设备台数上限加起来能不能顶住最大负荷和极夜连续几天无光期；② 开了频率约束但没给储能 PCS 配构网属性（<code>is_grid_forming=1</code>）；③ 绿电比例下限或频率限值设太死；④ 电池/储氢初始 SOC 落在上下限外面。</p>
+              </div>
+              <div class="manual-callout">
+                <div class="manual-callout-title">问 2：为什么频率计算画出来的线几乎是 50Hz 直线？</div>
+                <p>查一下「规划参数 → 扰动后安全参数」里的负荷扰动开关和新能源扰动开关。如果两个开关都是 <code>0</code>（或者扰动系数全为 <code>0</code>），系统算出来的扰动功率就是 0，自然看不到频率波动。</p>
+              </div>
+              <div class="manual-callout">
+                <div class="manual-callout-title">问 3：更新程序后界面显示怪怪的怎么办？</div>
+                <p>在浏览器按 <code>Ctrl + F5</code> 强刷一次清掉旧缓存即可。</p>
+              </div>
+              <div class="manual-callout is-tip">
+                <div class="manual-callout-title">问 4：怎么把这份说明书发给不能连内网的同事看？</div>
+                <p>点本页右上角或左下角的<strong>「下载离线 HTML」</strong>（全部 32 张截图都嵌在单个 <code>.html</code> 文件里，发微信或邮件，对方断网双击用浏览器打开就能看），或者点<strong>「下载 PDF」</strong>直接发正式排版文档。</p>
+              </div>
+            </section>
+
+            <!-- 第 15 章：项目总结 -->
+            <section class="manual-section">
+              <h2 id="ch-summary"><span class="manual-chapter-num">15</span>项目总结</h2>
+
+              <h3 id="sec-sum-value">15.1 解决的实际问题</h3>
+              <p>回过头看，这套「考察站风-光-氢-储-柴联合规划系统」把过去高度依赖人工拼表和零散脚本的孤网能源规划工作，实打实地收拢到了一个顺手的浏览器工具里：</p>
+              <ul>
+                <li><strong>从“估算拍脑袋”到“全年逐小时算清账”</strong>：把风电、光伏、电池储能、氢能长时储能和柴发放到 8760 小时里一起算最优台数和调度，投资成本、运行油耗和绿电达标率都能拿出可复现的数据支撑。</li>
+                <li><strong>把安全校核拉回规划阶段</strong>：不再是先买完设备运行起来才发现频率掉太深或极端天气扛不住，在画图纸做方案阶段就能同步跑通极端气象推演、N-1/蒙特卡洛可靠性仿真和频率稳定校核。</li>
+                <li><strong>大幅省下整理数据和改方案的时间</strong>：自动拉 NASA 气象、曲线拖拽微调、求解前预检、一键批量扫参排队、多方案并排对比和自动生成 Word/简报，把原本要折腾一两周的方案比选压缩到几十分钟。</li>
+              </ul>
+
+              <h3 id="sec-sum-arch">15.2 技术选型与工程特点</h3>
+              <p>整个项目没有堆砌复杂的重型中间件，而是按科研和工程落地的实际条件做了务实取舍：后端只用 Python 标准 HTTP 服务配合本地 SQLite 和标准 Excel（<code>.xlsx</code>）工作簿，拷贝目录、装好依赖就能在 Windows 或 Linux 上秒启；前端采用纯原生 HTML/CSS/JS，零框架构建负担，同时做好了 8760 行大表分页缓存、后台多进程队列、10 套深浅主题、中英俄三语和顺手的侧边栏交互，既能安静做计算分析，也能直接切大屏给领导和评审专家汇报。</p>
+
+              <h3 id="sec-sum-future">15.3 后续可扩展方向</h3>
+              <p>基于目前已经搭稳的方案数据结构和任务调度框架，后续还可以按实际课题和工程需要继续往深处扩展：</p>
+              <ul>
+                <li><strong>电-热综合耦合</strong>：极地站采暖耗能大，后续可进一步接入柴发/燃料电池余热回收、电锅炉与储热罐，做电热联供联合规划。</li>
+                <li><strong>更多实测数据接入</strong>：除 NASA 历史再分析气象外，可对接站点本地气象塔和能源管理系统（EMS）的实时监测流，用于运行后的滚动复盘。</li>
+                <li><strong>多节点网络与更大规模场景</strong>：进一步扩展多母线潮流约束与多微网互联调度，覆盖更大范围的离网园区与岛礁群能源系统。</li>
+              </ul>
+            </section>
+          </article>
+        </div>
+      </section>
+    </section>
+  </main>
+
+  <!-- 高清截图灯箱 -->
+  <div id="manualLightbox" class="manual-lightbox" role="dialog" aria-modal="true" aria-label="截图放大预览" hidden>
+    <img id="manualLightboxImg" class="manual-lightbox-img" src="" alt="">
+    <div class="manual-lightbox-bar">
+      <button id="manualLightboxPrev" type="button" class="manual-lightbox-btn">← 上一张</button>
+      <span id="manualLightboxCaption"></span>
+      <button id="manualLightboxNext" type="button" class="manual-lightbox-btn">下一张 →</button>
+      <button id="manualLightboxClose" type="button" class="manual-lightbox-btn">关闭 (Esc)</button>
+    </div>
+  </div>
+
+  <script src="assets/i18n.js?v=20261202-ui-v38"></script>
+  <script src="assets/auth.js?v=20261202-ui-v38"></script>
+  <script src="assets/page_state.js?v=20261202-ui-v38"></script>
+  <script src="assets/manual.js?v=20261202-ui-v38"></script>
+</body>
+</html>

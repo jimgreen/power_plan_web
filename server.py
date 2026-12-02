@@ -10486,6 +10486,8 @@ def handle_api_path(path: str, query: str = "", current_user: dict | None = None
     query_params = parse_qs(query)
     if path == "/api/tasks":
         return _json_response({"tasks": build_task_list(current_user=current_user)})
+    if path == "/api/manual/download":
+        return handle_manual_download_api(query_params)
     if path.startswith("/api/planning/"):
         return handle_planning_api_path(path, "GET", b"", current_user=current_user)
     if path.startswith("/api/comparison/"):
@@ -10763,8 +10765,46 @@ ALLOWED_ROOT_HTML_PAGES = frozenset(
         "register.html",
         "sensitivity.html",
         "report.html",
+        "manual.html",
     }
 )
+
+
+def handle_manual_download_api(query_params: dict[str, list[str]]) -> tuple[int, dict[str, str], bytes]:
+    """导出软件说明书为单文件离线 HTML 或原生高清 PDF 下载响应。"""
+    fmt = str((query_params.get("format") or ["html"])[0] or "html").strip().lower()
+    if fmt not in {"html", "pdf"}:
+        return _json_response({"error": "invalid_format", "message": "仅支持 html 或 pdf 格式下载"}, HTTPStatus.BAD_REQUEST)
+    try:
+        import importlib.util
+
+        builder_path = WEB_ROOT / "scripts" / "build_manual_exports.py"
+        spec = importlib.util.spec_from_file_location("power_plan_manual_builder", builder_path)
+        if spec is None or spec.loader is None:
+            raise RuntimeError("未找到说明书导出构建脚本")
+        builder = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(builder)
+        if fmt == "pdf":
+            payload = builder.build_pdf_bytes(WEB_ROOT)
+            filename_ascii = "power_plan_manual.pdf"
+            filename_utf8 = quote("考察站风光氢储柴联合规划系统-软件说明书.pdf")
+            content_type = "application/pdf"
+        else:
+            payload = builder.build_offline_html(WEB_ROOT)
+            filename_ascii = "power_plan_manual.html"
+            filename_utf8 = quote("考察站风光氢储柴联合规划系统-软件说明书.html")
+            content_type = "text/html; charset=utf-8"
+        headers = {
+            "Content-Type": content_type,
+            "Content-Disposition": f'attachment; filename="{filename_ascii}"; filename*=UTF-8\'\'{filename_utf8}',
+            "Cache-Control": "no-store",
+        }
+        return HTTPStatus.OK, headers, payload
+    except Exception as exc:
+        return _json_response(
+            {"error": "manual_export_failed", "message": f"说明书导出失败: {exc}"},
+            HTTPStatus.INTERNAL_SERVER_ERROR,
+        )
 
 
 def resolve_static_path(request_path: str) -> Path:

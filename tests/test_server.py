@@ -8480,6 +8480,51 @@ class PowerPlanServerTest(unittest.TestCase):
         ):
             self.assertIn(css_token, theme_css)
 
+    def test_manual_page_and_download_api_work(self):
+        self.assertIn("manual.html", server.ALLOWED_ROOT_HTML_PAGES)
+        manual_html = (WEB_ROOT / "manual.html").read_text(encoding="utf-8")
+        self.assertIn('id="manualArticle"', manual_html)
+        self.assertIn('id="ch-background"', manual_html)
+        self.assertIn('id="ch-summary"', manual_html)
+        self.assertIn("项目背景、设计目的与产品特征", manual_html)
+        self.assertIn("项目总结", manual_html)
+        self.assertIn("/api/manual/download?format=html", manual_html)
+        self.assertIn("/api/manual/download?format=pdf", manual_html)
+
+        kit = (WEB_ROOT / "assets" / "ui-kit.js").read_text(encoding="utf-8")
+        self.assertIn("uiManualTrigger", kit)
+        self.assertIn('"manual.html"', kit)
+
+        status_html, headers_html, body_html = server.handle_api_path(
+            "/api/manual/download",
+            "format=html",
+            current_user={"id": 0, "username": "local", "role": "admin"},
+        )
+        self.assertEqual(status_html, 200)
+        self.assertIn("text/html", headers_html.get("Content-Type", ""))
+        self.assertIn("attachment", headers_html.get("Content-Disposition", ""))
+        self.assertIn("power_plan_manual.html", headers_html.get("Content-Disposition", ""))
+        decoded = body_html.decode("utf-8")
+        self.assertIn("考察站风-光-氢-储-柴联合规划系统", decoded)
+        self.assertIn("data:image/png;base64,", decoded)
+
+        status_bad, _, _ = server.handle_api_path(
+            "/api/manual/download",
+            "format=docx",
+            current_user={"id": 0, "username": "local", "role": "admin"},
+        )
+        self.assertEqual(status_bad, 400)
+
+        # 校验示例教学每一步都包含真实存在的截图文件
+        import re
+        steps = re.findall(r'<li class="manual-step-item">(.*?)</li>', manual_html, flags=re.S)
+        self.assertGreaterEqual(len(steps), 26)
+        for idx, step_html in enumerate(steps, start=1):
+            img_match = re.search(r'<img\s+src="(assets/manual/[^"]+)"', step_html)
+            self.assertIsNotNone(img_match, f"示例教学第 {idx} 步缺少截图")
+            img_file = WEB_ROOT / img_match.group(1)
+            self.assertTrue(img_file.is_file(), f"示例教学截图不存在: {img_file}")
+
 
 if __name__ == "__main__":
     unittest.main()

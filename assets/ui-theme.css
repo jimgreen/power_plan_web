@@ -6041,6 +6041,7 @@ body .comparison-curve-board.is-sidebar-collapsed > .comparison-curve-list-panel
   }
 
   .ui-pref-trigger,
+  .ui-manual-trigger,
   .ui-fullscreen-trigger {
     width: 30px !important;
     height: 28px !important;
@@ -6053,6 +6054,7 @@ body .comparison-curve-board.is-sidebar-collapsed > .comparison-curve-list-panel
     border: 1px solid var(--border-color) !important;
     background: var(--bg-subtle) !important;
     color: var(--text-secondary) !important;
+    text-decoration: none !important;
     cursor: pointer;
     flex: 0 0 auto;
     transition: border-color var(--transition-fast), color var(--transition-fast), background-color var(--transition-fast), box-shadow var(--transition-fast);
@@ -6060,6 +6062,8 @@ body .comparison-curve-board.is-sidebar-collapsed > .comparison-curve-list-panel
 
   .ui-pref-trigger:hover,
   .ui-pref-host.is-open .ui-pref-trigger,
+  .ui-manual-trigger:hover,
+  .ui-manual-trigger.is-active,
   .ui-fullscreen-trigger:hover,
   .ui-fullscreen-trigger.is-active {
     border-color: var(--accent-border) !important;
@@ -6069,6 +6073,7 @@ body .comparison-curve-board.is-sidebar-collapsed > .comparison-curve-list-panel
   }
 
   .ui-pref-trigger .topbar-icon,
+  .ui-manual-trigger .topbar-icon,
   .ui-fullscreen-trigger .topbar-icon {
     width: 15px;
     height: 15px;

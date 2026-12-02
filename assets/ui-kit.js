@@ -67,6 +67,7 @@
     panelLeft: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/>',
     grip: '<circle cx="9" cy="6.5" r="1.2" fill="currentColor" stroke="none"/><circle cx="15" cy="6.5" r="1.2" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="9" cy="17.5" r="1.2" fill="currentColor" stroke="none"/><circle cx="15" cy="17.5" r="1.2" fill="currentColor" stroke="none"/>',
     chevronRight: '<polyline points="9 6 15 12 9 18"/>',
+    book: '<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16.5H6.5A2.5 2.5 0 0 0 4 22V5.5z"/><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M9 8h6M9 11.5h4.5"/>',
   };
 
   function renderIcon(name, extraClass = "") {
@@ -89,6 +90,7 @@
     "report.html": "report",
     "tasks.html": "tasks",
     "users.html": "users",
+    "manual.html": "book",
   };
 
   const LEGACY_THEME_MAP = {
@@ -635,6 +637,30 @@
       });
 
       syncPrefUi();
+    }
+
+    // 注入全站顶栏右侧统一「软件说明书」直达图标链接
+    if (!utilities.querySelector("#uiManualTrigger")) {
+      const manualLink = document.createElement("a");
+      manualLink.id = "uiManualTrigger";
+      manualLink.className = "ui-manual-trigger";
+      manualLink.href = "manual.html";
+      const curPage = (window.location.pathname.split("/").pop() || "").toLowerCase();
+      if (curPage === "manual.html") {
+        manualLink.classList.add("is-active");
+        manualLink.setAttribute("aria-current", "page");
+      }
+      const syncManualLabel = () => {
+        const label = tr("软件说明书");
+        manualLink.setAttribute("title", label);
+        manualLink.setAttribute("aria-label", label);
+      };
+      manualLink.innerHTML = `<svg class="topbar-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16.5H6.5A2.5 2.5 0 0 0 4 22V5.5z"/><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M9 8h6M9 11.5h4.5"/></svg>`;
+      window.addEventListener("powerplan:langchange", syncManualLabel);
+      syncManualLabel();
+      const userStatusNode = utilities.querySelector(".user-status");
+      if (userStatusNode) utilities.insertBefore(manualLink, userStatusNode);
+      else utilities.appendChild(manualLink);
     }
 
     // 注入全站顶栏右侧统一「全屏显示 / 退出全屏」紧凑图标按钮
@@ -2344,6 +2370,7 @@
       { group: "导航", label: "批量扫参 / 敏感性分析", sub: "sensitivity.html", run: () => { window.location.href = "sensitivity.html"; } },
       { group: "导航", label: "综合评审简报", sub: "report.html", run: () => { window.location.href = "report.html"; } },
       { group: "导航", label: "任务并发监控", sub: "tasks.html", run: () => { window.location.href = "tasks.html"; } },
+      { group: "导航", label: "软件说明书（支持 HTML / PDF 下载）", sub: "manual.html", run: () => { window.location.href = "manual.html"; } },
       ...THEMES.map((t) => ({ group: "主题", label: `切换主题：${t.label}`, sub: t.id, run: () => setTheme(t.id) })),
       { group: "语言", label: "切换语言：简体中文", sub: "zh-CN", run: () => window.PowerPlanI18n?.setLanguage?.("zh-CN") },
       { group: "语言", label: "Switch Language: English", sub: "en-US", run: () => window.PowerPlanI18n?.setLanguage?.("en-US") },
@@ -2563,6 +2590,7 @@
         items: [
           { page: "tasks.html", label: "任务并发" },
           { page: "users.html", label: "用户与诊断", adminOnly: true },
+          { page: "manual.html", label: "软件说明书" },
         ],
       },
     ];
