@@ -861,14 +861,21 @@
       });
     };
 
-    const mo = new MutationObserver(() => refresh(false));
+    const mo = new MutationObserver((records) => {
+      // 忽略指示器自身样式/属性变更，防止自触发刷新循环
+      const meaningful = records.some((rec) => rec.target !== indicator && !indicator.contains(rec.target));
+      if (meaningful) refresh(false);
+    });
     mo.observe(container, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "hidden", "aria-expanded", "aria-selected"] });
 
     if (typeof ResizeObserver !== "undefined") {
       const ro = new ResizeObserver(() => refresh(true));
       ro.observe(container);
     }
-    container.addEventListener("transitionend", () => refresh(false));
+    container.addEventListener("transitionend", (event) => {
+      if (event.target === indicator) return;
+      refresh(false);
+    });
     window.addEventListener("resize", () => refresh(true));
 
     refresh(true);
@@ -1553,7 +1560,7 @@
     });
 
     window.setTimeout(refreshTasks, 400);
-    schedulePoll(6000);
+    schedulePoll(30000);
   }
 
   /** 将计算类页面「启动 / 排队 / 停止」3 联按钮合并为 1 个实时当前状态胶囊，悬停时悬浮弹出 3 按钮操作栏 */
@@ -2206,15 +2213,24 @@
     }
   }
 
+  function escapeHtml(value) {
+    return String(value ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
   function renderStaleBanner(staleInfo, options = {}) {
     if (!staleInfo || !staleInfo.is_stale) return "";
     const reason = staleInfo.reason || tr("方案参数已变更，当前结果已过期，建议重新计算");
     const btnHtml = options.actionAttr
-      ? `<button type="button" class="stale-recalc-btn" ${options.actionAttr}>${tr(options.actionLabel || "立即重算")}</button>`
+      ? `<button type="button" class="stale-recalc-btn" ${options.actionAttr}>${escapeHtml(tr(options.actionLabel || "立即重算"))}</button>`
       : "";
     return `<div class="stale-result-banner" role="status">
       <span class="stale-badge-dot" aria-hidden="true"></span>
-      <span class="stale-banner-text">${String(reason).replace(/</g, "&lt;")}</span>
+      <span class="stale-banner-text">${escapeHtml(reason)}</span>
       ${btnHtml}
     </div>`;
   }
@@ -2412,9 +2428,9 @@
         .map(
           (item, idx) => `
         <button type="button" class="cmd-palette-item${idx === activeIdx ? " is-active" : ""}" data-cmd-idx="${idx}" role="option" aria-selected="${idx === activeIdx}">
-          <span class="cmd-palette-group">${tr(item.group)}</span>
-          <span class="cmd-palette-label">${item.label}</span>
-          <span class="cmd-palette-sub">${item.sub}</span>
+          <span class="cmd-palette-group">${escapeHtml(tr(item.group))}</span>
+          <span class="cmd-palette-label">${escapeHtml(item.label)}</span>
+          <span class="cmd-palette-sub">${escapeHtml(item.sub)}</span>
         </button>`,
         )
         .join("");
@@ -3239,6 +3255,7 @@
     clearClientCache,
     renderSkeleton,
     renderStaleBanner,
+    escapeHtml,
     exportSvgAsPng,
     exportSvgAsSvg,
     exportCanvasAsPng,

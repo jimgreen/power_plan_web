@@ -329,7 +329,14 @@
       window.PowerPlanCharts?.renderLcoeWaterfall?.(document.getElementById("reportWaterfallCard"), state.data.lcoe_waterfall);
     };
     window.addEventListener("powerplan:themechange", redrawCharts);
-    window.addEventListener("resize", redrawCharts);
+    let resizeTimer = 0;
+    window.addEventListener("resize", () => {
+      if (resizeTimer) window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(() => {
+        resizeTimer = 0;
+        redrawCharts();
+      }, 120);
+    });
 
     if (targetScheme) {
       await loadReport(targetScheme, targetFile);

@@ -1310,17 +1310,28 @@
     if (sensLink) sensLink.href = `sensitivity.html?scheme=${encodeURIComponent(state.currentScheme)}`;
   }
 
+  const SCADA_ABORT_SENTINEL = Symbol("scada-abort");
+  let scenarioReqSeq = 0;
+
   async function loadScenarioData(scheme, filename = "") {
     if (!scheme) return;
+    const reqSeq = ++scenarioReqSeq;
     state.currentScheme = scheme;
     state.selectedFile = filename;
     window.PowerPlanPageState?.write?.(PAGE_STATE_KEY, { currentScheme: scheme, selectedResultFile: filename });
 
     const qs = new URLSearchParams({ scheme, ...(filename ? { filename } : {}) }).toString();
     const [repRes, insRes] = await Promise.all([
-      window.PowerPlanUI.fetchJson(`/api/report/summary?${qs}`, { slot: "plan-dash-report", ttlMs: 10000 }).catch(() => null),
-      window.PowerPlanUI.fetchJson(`/api/analysis/insights?${qs}`, { slot: "plan-dash-insights", ttlMs: 20000 }).catch(() => null),
+      window.PowerPlanUI
+        .fetchJson(`/api/report/summary?${qs}`, { slot: "plan-dash-report", ttlMs: 10000 })
+        .catch((err) => (err?.name === "AbortError" ? SCADA_ABORT_SENTINEL : null)),
+      window.PowerPlanUI
+        .fetchJson(`/api/analysis/insights?${qs}`, { slot: "plan-dash-insights", ttlMs: 20000 })
+        .catch((err) => (err?.name === "AbortError" ? SCADA_ABORT_SENTINEL : null)),
     ]);
+    // 请求已被后续切换中止，或当前已切换到其他方案时直接放弃旧响应
+    if (reqSeq !== scenarioReqSeq || scheme !== state.currentScheme) return;
+    if (repRes === SCADA_ABORT_SENTINEL || insRes === SCADA_ABORT_SENTINEL) return;
     if (repRes) {
       state.report = repRes;
       state.selectedFile = repRes.filename || filename;
@@ -1491,13 +1502,25 @@
     document.getElementById("languageSelect")?.addEventListener("change", () => {
       window.setTimeout(renderMainView, 30);
     });
-    window.addEventListener("resize", () => renderBottomChart(buildPlanSummary()));
+    let resizeTimer = 0;
+    window.addEventListener("resize", () => {
+      if (resizeTimer) window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(() => {
+        resizeTimer = 0;
+        renderBottomChart(buildPlanSummary());
+      }, 120);
+    });
 
+    let sseRefreshTimer = 0;
     window.PowerPlanEvents?.on?.("tasks", () => {
-      if (!document.hidden && state.currentScheme) {
+      if (document.hidden || !state.currentScheme) return;
+      if (sseRefreshTimer) window.clearTimeout(sseRefreshTimer);
+      sseRefreshTimer = window.setTimeout(() => {
+        sseRefreshTimer = 0;
+        if (document.hidden || !state.currentScheme) return;
         loadScenarioData(state.currentScheme, state.selectedFile).catch(() => {});
         loadCrossSchemeSummary().catch(() => {});
-      }
+      }, 800);
     });
 
     if (targetScheme) {

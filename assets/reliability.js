@@ -105,6 +105,25 @@
     renderStatus(null);
     renderResult(null);
     loadSchemes().catch((error) => showMessage(error.message, "error"));
+
+    let sseRefreshTimer = 0;
+    window.PowerPlanEvents?.on?.("tasks", () => {
+      if (document.hidden || !state.currentScheme) return;
+      if (sseRefreshTimer) window.clearTimeout(sseRefreshTimer);
+      sseRefreshTimer = window.setTimeout(() => {
+        sseRefreshTimer = 0;
+        if (!document.hidden && state.currentScheme) {
+          refreshStatus(state.contextToken, true).catch(() => null);
+        }
+      }, 400);
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        clearPolling();
+      } else if (state.currentScheme) {
+        refreshStatus(state.contextToken, true).catch(() => null);
+      }
+    });
   });
 
   async function api(path, options = {}) {
@@ -785,15 +804,18 @@
 
   function schedulePolling(delay) {
     clearPolling();
-    if (!state.currentScheme) return;
+    if (!state.currentScheme || document.hidden) return;
     const status = statusText(state.status);
     const active = isActiveStatus(status);
-    const nextDelay = Number.isFinite(delay) ? delay : active ? 1000 : 5000;
+    // 已接入 SSE 实时推送，兜底轮询运行态 2.5s / 空闲态 20s，隐藏页自动暂停
+    const nextDelay = Number.isFinite(delay) ? delay : active ? 2500 : 20000;
     state.pollTimer = window.setTimeout(() => {
       state.pollTimer = null;
+      if (document.hidden || !state.currentScheme) return;
       refreshStatus(state.contextToken, true).catch((error) => {
+        if (error && error.name === "AbortError") return;
         showMessage(`状态刷新失败：${error.message}`, "error");
-        schedulePolling(5000);
+        schedulePolling(10000);
       });
     }, nextDelay);
   }
@@ -1353,10 +1375,21 @@
     const xValues = points.map((point) => asNumber(point.x)).filter(Number.isFinite);
     const yValues = series.flatMap((item) => points.map((point) => asNumber(point[item.key])).filter(Number.isFinite));
     if (!xValues.length || !yValues.length) return '<div class="reliability-empty">暂无可绘制数据。</div>';
-    let minX = Math.min(...xValues);
-    let maxX = Math.max(...xValues);
-    let minY = Math.min(0, Math.min(...yValues));
-    let maxY = Math.max(...yValues);
+    let minX = Infinity;
+    let maxX = -Infinity;
+    for (let i = 0; i < xValues.length; i += 1) {
+      const v = xValues[i];
+      if (v < minX) minX = v;
+      if (v > maxX) maxX = v;
+    }
+    let minY = 0;
+    let maxY = -Infinity;
+    for (let i = 0; i < yValues.length; i += 1) {
+      const v = yValues[i];
+      if (v < minY) minY = v;
+      if (v > maxY) maxY = v;
+    }
+    if (!Number.isFinite(maxY)) maxY = 1;
     if (maxX === minX) maxX = minX + 1;
     if (maxY === minY) maxY = minY + 1;
     const xScale = (value) => margin.left + ((value - minX) / (maxX - minX)) * plotWidth;

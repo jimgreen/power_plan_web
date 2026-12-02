@@ -774,7 +774,8 @@ class PlanningStoreTest(unittest.TestCase):
         calls = {"count": 0}
 
         def flaky_replace(self, target):
-            if Path(self).name == f".{planning_store.WORKBOOK_NAME}.tmp":
+            name = Path(self).name
+            if name.startswith(f".{planning_store.WORKBOOK_NAME}.") and name.endswith(".tmp"):
                 calls["count"] += 1
                 if calls["count"] == 1:
                     raise PermissionError("simulated workbook lock")

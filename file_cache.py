@@ -92,11 +92,16 @@ class FileCache:
                 return self._copy(entry.value) if should_copy else entry.value
 
         value = loader(resolved)
-        with self._lock:
-            self._entries[key] = CacheEntry(signature=signature, value=value)
-            self._entries.move_to_end(key)
-            while len(self._entries) > self.max_entries:
-                self._entries.popitem(last=False)
+        try:
+            post_signature = file_signature(resolved)
+        except FileNotFoundError:
+            post_signature = None
+        if post_signature == signature:
+            with self._lock:
+                self._entries[key] = CacheEntry(signature=signature, value=value)
+                self._entries.move_to_end(key)
+                while len(self._entries) > self.max_entries:
+                    self._entries.popitem(last=False)
         return self._copy(value) if should_copy else value
 
     def get_readonly(self, path: Path | str, loader: Callable[[Path], T], variant: Hashable = "default") -> T:
@@ -124,8 +129,6 @@ class FileCache:
             self._entries.clear()
 
     def _copy(self, value: T) -> T:
-        if not self.copy_values:
-            return value
         return _fast_copy(value)
 
 

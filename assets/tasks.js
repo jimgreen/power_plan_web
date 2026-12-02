@@ -37,13 +37,22 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("frequencySchemeFilter")?.addEventListener("change", handleFrequencySchemeFilterChange);
   document.getElementById("reliabilitySchemeFilter")?.addEventListener("change", handleReliabilitySchemeFilterChange);
   loadTasks().catch(showTaskError);
-  // 接入全站 SSE 实时推送，并将兜底轮询从 4s 退避至 15s 且隐藏页暂停
+  // 接入全站 SSE 实时推送（300ms 防抖去重），并将兜底轮询退避至 20s 且隐藏页暂停
+  let sseTaskTimer = 0;
   window.PowerPlanEvents?.on?.("tasks", () => {
+    if (document.hidden) return;
+    if (sseTaskTimer) window.clearTimeout(sseTaskTimer);
+    sseTaskTimer = window.setTimeout(() => {
+      sseTaskTimer = 0;
+      if (!document.hidden) loadTasks({ silent: true }).catch(() => null);
+    }, 300);
+  });
+  document.addEventListener("visibilitychange", () => {
     if (!document.hidden) loadTasks({ silent: true }).catch(() => null);
   });
   taskState.pollTimer = window.setInterval(() => {
     if (!document.hidden) loadTasks({ silent: true }).catch(showTaskError);
-  }, 15000);
+  }, 20000);
 });
 
 function restoreTasksPageState() {
@@ -71,6 +80,14 @@ function rememberTasksPageState(partial = {}) {
 }
 
 async function taskApi(path, options = {}) {
+  const method = String(options.method || "GET").toUpperCase();
+  if (window.PowerPlanUI?.fetchJson && method === "GET") {
+    return await window.PowerPlanUI.fetchJson(path, {
+      ...options,
+      slot: options.slot ?? (path === "/api/tasks" ? "tasks-page-list" : ""),
+      headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+    });
+  }
   const response = await fetch(path, {
     ...options,
     headers: { "Content-Type": "application/json", ...(options.headers || {}) },
@@ -92,6 +109,9 @@ async function loadTasks(options = {}) {
   try {
     const payload = await taskApi("/api/tasks");
     applyTasksPayload(payload);
+  } catch (err) {
+    if (err && err.name === "AbortError") return;
+    throw err;
   } finally {
     taskState.loading = false;
   }

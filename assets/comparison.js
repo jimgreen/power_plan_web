@@ -989,17 +989,59 @@ function renderComparisonCurveStats(series) {
 }
 
 function renderSeriesPath(points, xAt, yAt, color) {
+  const total = points.length;
   const sampled = downsample(points, 720);
   const path = sampled
-    .map((point, index) => `${index === 0 ? "M" : "L"} ${xAt(index, sampled.length).toFixed(2)} ${yAt(Number(point.y)).toFixed(2)}`)
+    .map((entry, idx) => `${idx === 0 ? "M" : "L"} ${xAt(entry.index, total).toFixed(2)} ${yAt(Number(entry.point.y)).toFixed(2)}`)
     .join(" ");
   return `<path class="comparison-series-line" d="${path}" stroke="${color}"></path>`;
 }
 
 function downsample(points, limit) {
-  if (points.length <= limit) return points;
-  const step = Math.ceil(points.length / limit);
-  return points.filter((_, index) => index % step === 0);
+  if (!Array.isArray(points) || !points.length) return [];
+  if (points.length <= limit) {
+    return points.map((point, index) => ({ point, index }));
+  }
+  // Min-Max 极值包络降采样：保留每桶最小值、最大值及原始索引，确保尖峰与时间横坐标精准无失真
+  const buckets = Math.max(2, Math.floor(limit / 2));
+  const out = [{ point: points[0], index: 0 }];
+  const innerCount = points.length - 2;
+  const step = innerCount / buckets;
+  let lastIdx = 0;
+  for (let b = 0; b < buckets; b += 1) {
+    const start = 1 + Math.floor(b * step);
+    const end = b === buckets - 1 ? points.length - 1 : Math.min(points.length - 1, 1 + Math.floor((b + 1) * step));
+    if (start >= end) continue;
+    let minIdx = start;
+    let maxIdx = start;
+    let minVal = Number(points[start].y);
+    let maxVal = minVal;
+    for (let i = start + 1; i < end; i += 1) {
+      const v = Number(points[i].y);
+      if (v < minVal) {
+        minVal = v;
+        minIdx = i;
+      }
+      if (v > maxVal) {
+        maxVal = v;
+        maxIdx = i;
+      }
+    }
+    const first = minIdx <= maxIdx ? minIdx : maxIdx;
+    const second = minIdx <= maxIdx ? maxIdx : minIdx;
+    if (first > lastIdx) {
+      out.push({ point: points[first], index: first });
+      lastIdx = first;
+    }
+    if (second > lastIdx) {
+      out.push({ point: points[second], index: second });
+      lastIdx = second;
+    }
+  }
+  if (lastIdx < points.length - 1) {
+    out.push({ point: points[points.length - 1], index: points.length - 1 });
+  }
+  return out;
 }
 
 function bindComparisonChartHover(chart) {

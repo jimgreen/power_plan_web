@@ -227,11 +227,36 @@
     });
   }
 
+  /** A4 白纸打印预览切换（记忆状态，方便用户对照白纸印刷效果） */
+  function initPaperPreviewMode() {
+    const scrollHost = document.getElementById("manualContentScroll");
+    const btn = document.getElementById("manualPaperModeBtn");
+    if (!scrollHost || !btn) return;
+    const STORAGE_KEY = "powerPlanManualPaperMode";
+    const apply = (enabled, persist = false) => {
+      scrollHost.classList.toggle("is-a4-paper", enabled);
+      btn.setAttribute("aria-pressed", String(enabled));
+      btn.classList.toggle("primary", enabled);
+      btn.classList.toggle("secondary", !enabled);
+      btn.textContent = enabled ? "跟随界面主题" : "A4 白纸预览";
+      if (persist) {
+        try { localStorage.setItem(STORAGE_KEY, enabled ? "1" : "0"); } catch (_) {}
+      }
+    };
+    try {
+      if (localStorage.getItem(STORAGE_KEY) === "1") apply(true, false);
+    } catch (_) {}
+    btn.addEventListener("click", () => {
+      apply(!scrollHost.classList.contains("is-a4-paper"), true);
+    });
+  }
+
   function boot() {
     initManualToc();
     initTocCollapse();
     initLightbox();
     initDownloadActions();
+    initPaperPreviewMode();
   }
 
   if (document.readyState === "loading") {

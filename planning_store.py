@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import unicodedata
 import zipfile
@@ -626,7 +627,7 @@ def normalize_shared_usernames(usernames: Any) -> list[str]:
 
 def safe_archive_member_parts(filename: str) -> list[str]:
     raw = str(filename or "").replace("\\", "/")
-    if "\x00" in raw:
+    if "\x00" in raw or ":" in raw:
         raise ValueError("方案压缩包包含非法路径")
     path = PurePosixPath(raw)
     if path.is_absolute():
@@ -687,7 +688,19 @@ class PlanningStore:
         folder = self.scheme_dir(clean)
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / SCHEME_META_NAME
-        path.write_text(json.dumps(meta, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        content = json.dumps(meta, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+        tmp_fd, tmp_name = tempfile.mkstemp(prefix=f".{SCHEME_META_NAME}.", suffix=".tmp", dir=folder)
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(tmp_fd, "w", encoding="utf-8") as fp:
+                fp.write(content)
+            os.replace(tmp_path, path)
+        finally:
+            if tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
 
     def scheme_owner_username(self, name: str) -> str:
         return str(self.read_scheme_meta(name).get("owner_username") or "").strip()
@@ -846,6 +859,8 @@ class PlanningStore:
             member_parts = [safe_archive_member_parts(info.filename) for info in member_infos]
             strip_prefix = archive_strip_root_prefix([parts for parts in member_parts if parts])
             extracted = 0
+            actual_uncompressed_bytes = 0
+            chunk_size = 65536
             for info, parts in zip(member_infos, member_parts):
                 if not parts:
                     continue
@@ -860,7 +875,14 @@ class PlanningStore:
                     raise ValueError("方案压缩包包含非法路径")
                 target_path.parent.mkdir(parents=True, exist_ok=True)
                 with archive.open(info) as source, target_path.open("wb") as target_file:
-                    shutil.copyfileobj(source, target_file)
+                    while True:
+                        chunk = source.read(chunk_size)
+                        if not chunk:
+                            break
+                        actual_uncompressed_bytes += len(chunk)
+                        if actual_uncompressed_bytes > SCHEME_ARCHIVE_MAX_UNCOMPRESSED_BYTES:
+                            raise ValueError("方案压缩包实际解压体积过大")
+                        target_file.write(chunk)
                 extracted += 1
             if extracted == 0:
                 raise ValueError("方案压缩包为空")
@@ -936,19 +958,35 @@ class PlanningStore:
         payload = sanitize_payload_names(deepcopy(payload))
         time_series_rows = payload.get("time_series") if "time_series" in payload else None
         workbook = build_workbook(payload | {"scheme": clean}, include_keys=[key for key in SHEET_SPECS if key != "time_series"])
-        tmp_path = folder / f".{WORKBOOK_NAME}.tmp"
+        tmp_fd, tmp_name = tempfile.mkstemp(prefix=f".{WORKBOOK_NAME}.", suffix=".tmp", dir=folder)
+        os.close(tmp_fd)
+        tmp_path = Path(tmp_name)
         final_path = folder / WORKBOOK_NAME
         try:
             file_ops.save_workbook_with_retry(workbook, tmp_path, "参数文件")
+        except Exception:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
         finally:
             workbook.close()
         replace_workbook_with_retry(tmp_path, final_path)
         if "time_series" in payload and time_series_changed(self.time_series_workbook_path(clean), final_path, time_series_rows):
             time_series_workbook = build_time_series_workbook(payload | {"scheme": clean})
-            time_series_tmp_path = folder / f".{TIME_SERIES_WORKBOOK_NAME}.tmp"
+            ts_fd, ts_name = tempfile.mkstemp(prefix=f".{TIME_SERIES_WORKBOOK_NAME}.", suffix=".tmp", dir=folder)
+            os.close(ts_fd)
+            time_series_tmp_path = Path(ts_name)
             time_series_final_path = folder / TIME_SERIES_WORKBOOK_NAME
             try:
                 file_ops.save_workbook_with_retry(time_series_workbook, time_series_tmp_path, "8760时序数据文件")
+            except Exception:
+                try:
+                    time_series_tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise
             finally:
                 time_series_workbook.close()
             replace_workbook_with_retry(time_series_tmp_path, time_series_final_path)
@@ -1275,9 +1313,9 @@ def sqlite_int_value(value: Any) -> int | None:
 
 def read_workbook_uncached(path: Path, scheme: str, selected_keys: set[str]) -> dict[str, Any]:
     repair_messages: list[dict[str, str]] = []
-    if is_time_series_zip_member_corrupted(path):
-        repair_messages.append(repair_time_series_sheet(path, "8760时序数据工作表压缩内容损坏"))
+    # 优化：不再每次正常冷读都用 zipfile 全量预解压校验一遍；仅在读取失败时再做坏块诊断与修复
     for attempt in range(2):
+        repair_reason: str | None = None
         try:
             payload = read_workbook_once(path, scheme, selected_keys)
             payload["validation"] = repair_messages + payload.get("validation", [])
@@ -1285,18 +1323,17 @@ def read_workbook_uncached(path: Path, scheme: str, selected_keys: set[str]) -> 
         except TimeSeriesSheetReadError as exc:
             if attempt > 0:
                 raise ValueError(f"参数文件损坏，8760时序数据工作表无法修复：{path}") from exc
-            reason = str(exc)
-            del exc
-            gc.collect()
-            repair_messages.append(repair_time_series_sheet(path, reason))
+            repair_reason = str(exc)
         except Exception as exc:
             if attempt == 0 and is_time_series_zip_member_corrupted(path):
-                reason = str(exc)
-                del exc
-                gc.collect()
-                repair_messages.append(repair_time_series_sheet(path, reason))
-                continue
-            raise ValueError(f"参数文件损坏或无法读取：{path}。请恢复备份或重新导入8760时序数据。原始错误：{exc}") from exc
+                repair_reason = str(exc)
+            else:
+                raise ValueError(f"参数文件损坏或无法读取：{path}。请恢复备份或重新导入8760时序数据。原始错误：{exc}") from exc
+        if repair_reason is not None:
+            # 必须在退出 except 块之后再 gc.collect()，否则异常 traceback 仍持有 openpyxl 未关闭的 ZipFile 句柄（Windows 无法 os.replace）
+            gc.collect()
+            repair_messages.append(repair_time_series_sheet(path, repair_reason))
+            continue
     raise ValueError(f"参数文件损坏或无法读取：{path}")
 
 

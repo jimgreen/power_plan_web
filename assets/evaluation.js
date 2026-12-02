@@ -619,6 +619,8 @@ function renderEvaluationSwitchingState(filename, base = defaultOptimizationStat
   };
 }
 
+let evaluationResultsReqSeq = 0;
+
 async function loadEvaluationResults(selected = state.selectedResultFile) {
   if (!state.currentScheme) {
     state.resultFiles = [];
@@ -630,12 +632,21 @@ async function loadEvaluationResults(selected = state.selectedResultFile) {
     state.evaluationCurveViewer?.clear("请先选择方案");
     return;
   }
+  const requestedScheme = state.currentScheme;
+  const seq = ++evaluationResultsReqSeq;
   const remembered = storedEvaluationSelection();
-  const requestedSelected = selected || (remembered.scheme === state.currentScheme ? remembered.result : "");
+  const requestedSelected = selected || (remembered.scheme === requestedScheme ? remembered.result : "");
   const selectedParam = requestedSelected ? `&filename=${encodeURIComponent(requestedSelected)}` : "";
-  const data = await api(`/api/evaluation/results?scheme=${encodeURIComponent(state.currentScheme)}${selectedParam}`);
+  let data;
+  try {
+    data = await api(`/api/evaluation/results?scheme=${encodeURIComponent(requestedScheme)}${selectedParam}`);
+  } catch (err) {
+    if (err && err.name === "AbortError") return;
+    throw err;
+  }
+  if (seq !== evaluationResultsReqSeq || requestedScheme !== state.currentScheme) return;
   state.resultFiles = data.results || [];
-  state.resultsByScheme[state.currentScheme] = state.resultFiles;
+  state.resultsByScheme[requestedScheme] = state.resultFiles;
   const readableNames = state.resultFiles.filter((item) => item.readable !== false).map((item) => item.name);
   state.selectedResultFile = data.selected || (readableNames.includes(requestedSelected) ? requestedSelected : readableNames[0] || "");
   rememberEvaluationSelection();

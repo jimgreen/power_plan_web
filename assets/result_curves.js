@@ -390,9 +390,23 @@
 
       const leftSeries = annotatedSeries.filter((s) => s.axisSide !== "right");
       const rightSeries = annotatedSeries.filter((s) => s.axisSide === "right");
-      const leftValues = leftSeries.flatMap((item) => item.points.map((point) => Number(point.y)).filter(Number.isFinite));
-      const rawAutoMinY = leftValues.length ? Math.min(...leftValues, 0) : 0;
-      const rawAutoMaxY = leftValues.length ? Math.max(...leftValues, 1) : 1;
+      let rawAutoMinY = 0;
+      let rawAutoMaxY = 1;
+      let hasLeftVal = false;
+      for (const item of leftSeries) {
+        for (let i = 0; i < item.points.length; i += 1) {
+          const v = Number(item.points[i].y);
+          if (!Number.isFinite(v)) continue;
+          if (!hasLeftVal) {
+            rawAutoMinY = Math.min(0, v);
+            rawAutoMaxY = Math.max(1, v);
+            hasLeftVal = true;
+          } else {
+            if (v < rawAutoMinY) rawAutoMinY = v;
+            if (v > rawAutoMaxY) rawAutoMaxY = v;
+          }
+        }
+      }
       const niceLeft = window.PowerPlanCharts?.niceTicks?.(rawAutoMinY, rawAutoMaxY, 5);
       const axisRange = applyAxisRange(
         niceLeft ? niceLeft.min : rawAutoMinY,
@@ -406,9 +420,23 @@
       let rightMinY = 0;
       let rightMaxY = 1;
       if (dual && rightSeries.length) {
-        const rightValues = rightSeries.flatMap((item) => item.points.map((point) => Number(point.y)).filter(Number.isFinite));
-        const rMin = rightValues.length ? Math.min(...rightValues, 0) : 0;
-        const rMax = rightValues.length ? Math.max(...rightValues, 1) : 1;
+        let rMin = 0;
+        let rMax = 1;
+        let hasRightVal = false;
+        for (const item of rightSeries) {
+          for (let i = 0; i < item.points.length; i += 1) {
+            const v = Number(item.points[i].y);
+            if (!Number.isFinite(v)) continue;
+            if (!hasRightVal) {
+              rMin = Math.min(0, v);
+              rMax = Math.max(1, v);
+              hasRightVal = true;
+            } else {
+              if (v < rMin) rMin = v;
+              if (v > rMax) rMax = v;
+            }
+          }
+        }
         const niceRight = window.PowerPlanCharts?.niceTicks?.(rMin, rMax, 5);
         rightMinY = niceRight ? niceRight.min : rMin;
         rightMaxY = niceRight ? niceRight.max : rMax;

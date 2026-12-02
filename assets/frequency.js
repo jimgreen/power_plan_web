@@ -109,7 +109,16 @@ async function loadFrequencyPage() {
   await refreshFrequencyStatus();
 }
 
+const frequencyRequestSeq = { results: 0, status: 0, curve: 0 };
+
 async function frequencyApi(path, options = {}) {
+  const method = String(options.method || "GET").toUpperCase();
+  if (window.PowerPlanUI?.fetchJson && method === "GET") {
+    return await window.PowerPlanUI.fetchJson(path, {
+      ...options,
+      headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+    });
+  }
   const response = await fetch(path, {
     ...options,
     headers: { "Content-Type": "application/json", ...(options.headers || {}) },
@@ -448,10 +457,22 @@ async function loadFrequencyResults(preferred = frequencyState.selectedResultFil
     renderFrequencyResults();
     return;
   }
+  const requestedScheme = frequencyState.currentScheme;
+  const seq = ++frequencyRequestSeq.results;
   const selectedParam = preferred ? `&filename=${encodeURIComponent(preferred)}` : "";
-  const data = await frequencyApi(`/api/evaluation/results?scheme=${encodeURIComponent(frequencyState.currentScheme)}${selectedParam}`);
+  let data;
+  try {
+    data = await frequencyApi(
+      `/api/evaluation/results?scheme=${encodeURIComponent(requestedScheme)}${selectedParam}`,
+      { slot: "freq-results" },
+    );
+  } catch (err) {
+    if (err && err.name === "AbortError") return;
+    throw err;
+  }
+  if (seq !== frequencyRequestSeq.results || requestedScheme !== frequencyState.currentScheme) return;
   frequencyState.resultFiles = data.results || [];
-  frequencyState.resultsByScheme[frequencyState.currentScheme] = frequencyState.resultFiles;
+  frequencyState.resultsByScheme[requestedScheme] = frequencyState.resultFiles;
   const readableNames = frequencyState.resultFiles.filter((item) => item.readable !== false).map((item) => item.name);
   frequencyState.selectedResultFile = data.selected || (readableNames.includes(preferred) ? preferred : readableNames[0] || "");
   rememberFrequencySelection();
@@ -476,8 +497,18 @@ function renderFrequencyResultWarnings() {
 }
 
 async function refreshFrequencyStatus() {
-  const data = await frequencyApi(frequencyStatusPath());
-  if (!data) return;
+  const requestedScheme = frequencyState.currentScheme;
+  const requestedFile = frequencyState.selectedResultFile;
+  const seq = ++frequencyRequestSeq.status;
+  let data;
+  try {
+    data = await frequencyApi(frequencyStatusPath(), { slot: "freq-status" });
+  } catch (err) {
+    if (err && err.name === "AbortError") return;
+    throw err;
+  }
+  if (!data || seq !== frequencyRequestSeq.status) return;
+  if (requestedScheme !== frequencyState.currentScheme || requestedFile !== frequencyState.selectedResultFile) return;
   frequencyState.status = data;
   renderFrequencyStatus(data);
   initializeFrequencyTimeControls(data.frequency_8760_table || []);
@@ -699,16 +730,66 @@ function renderFrequency8760Hover(chart, event, hour) {
 }
 
 function nearestFrequencyPoint(points, hour) {
-  return points.reduce((best, point) => {
-    if (!best) return point;
-    return Math.abs(point.hour - hour) < Math.abs(best.hour - hour) ? point : best;
-  }, null);
+  if (!Array.isArray(points) || !points.length) return null;
+  // 8760 序列大多按 hour 升序连续排列，优先 O(1) 下标直达，不命中则 O(log N) 二分查找
+  const direct = points[hour - 1];
+  if (direct && direct.hour === hour) return direct;
+  let lo = 0;
+  let hi = points.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (points[mid].hour < hour) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  const cand = points[lo];
+  const prev = lo > 0 ? points[lo - 1] : null;
+  if (!prev) return cand;
+  return Math.abs(prev.hour - hour) <= Math.abs(cand.hour - hour) ? prev : cand;
 }
 
 function frequencyDownsample(points, limit) {
-  if (points.length <= limit) return points;
-  const step = Math.ceil(points.length / limit);
-  return points.filter((_, index) => index % step === 0 || index === points.length - 1);
+  if (!Array.isArray(points) || points.length <= limit) return points || [];
+  // Min-Max 极值包络降采样：每桶同时保留频率最低点(Nadir)与最高点(Peak)，杜绝极端越限尖峰丢失
+  const buckets = Math.max(2, Math.floor(limit / 2));
+  const out = [points[0]];
+  const innerCount = points.length - 2;
+  const step = innerCount / buckets;
+  let lastIdx = 0;
+  for (let b = 0; b < buckets; b += 1) {
+    const start = 1 + Math.floor(b * step);
+    const end = b === buckets - 1 ? points.length - 1 : Math.min(points.length - 1, 1 + Math.floor((b + 1) * step));
+    if (start >= end) continue;
+    let minIdx = start;
+    let maxIdx = start;
+    let minVal = Number(points[start].value);
+    let maxVal = minVal;
+    for (let i = start + 1; i < end; i += 1) {
+      const v = Number(points[i].value);
+      if (v < minVal) {
+        minVal = v;
+        minIdx = i;
+      }
+      if (v > maxVal) {
+        maxVal = v;
+        maxIdx = i;
+      }
+    }
+    const first = minIdx <= maxIdx ? minIdx : maxIdx;
+    const second = minIdx <= maxIdx ? maxIdx : minIdx;
+    if (first > lastIdx) {
+      out.push(points[first]);
+      lastIdx = first;
+    }
+    if (second > lastIdx) {
+      out.push(points[second]);
+      lastIdx = second;
+    }
+  }
+  if (lastIdx < points.length - 1) out.push(points[points.length - 1]);
+  return out;
 }
 
 function renderSimpleTable(rows, preferredColumns = null) {
@@ -743,15 +824,27 @@ async function refreshFrequencyTimeCurve() {
     renderFrequencyTimeCurve(null, "请先选择方案和结果文件");
     return;
   }
+  const requestedScheme = frequencyState.currentScheme;
+  const requestedFile = frequencyState.selectedResultFile;
+  const seq = ++frequencyRequestSeq.curve;
   const params = new URLSearchParams({
-    scheme: frequencyState.currentScheme,
-    filename: frequencyState.selectedResultFile,
+    scheme: requestedScheme,
+    filename: requestedFile,
     month: selectedFrequencyCurveDatePart("month"),
     day: selectedFrequencyCurveDatePart("day"),
     hour: document.getElementById("frequencyCurveHour")?.value || "",
   });
   renderFrequencyTimeCurve(null, "正在读取分时曲线...");
-  const data = await frequencyApi(`/api/frequency/time-curve?${params.toString()}`);
+  let data;
+  try {
+    data = await frequencyApi(`/api/frequency/time-curve?${params.toString()}`, { slot: "freq-time-curve" });
+  } catch (err) {
+    if (err && err.name === "AbortError") return;
+    throw err;
+  }
+  if (seq !== frequencyRequestSeq.curve || requestedScheme !== frequencyState.currentScheme || requestedFile !== frequencyState.selectedResultFile) {
+    return;
+  }
   frequencyState.frequencyTimeCurve = data;
   applyFrequencyTimeSelection(data.selection || {});
   renderFrequencyTimeInfoTable(data.summary_table || []);

@@ -8510,6 +8510,14 @@ class PowerPlanServerTest(unittest.TestCase):
         decoded = body_html.decode("utf-8")
         self.assertIn("考察站风-光-氢-储-柴联合规划系统", decoded)
         self.assertIn("data:image/png;base64,", decoded)
+        self.assertIn("width: 210mm;", decoded)
+        self.assertIn("size: A4 portrait;", decoded)
+        self.assertIn("counter(page)", decoded)
+
+        manual_css = (WEB_ROOT / "assets" / "manual.css").read_text(encoding="utf-8")
+        self.assertIn("width: 210mm;", manual_css)
+        self.assertIn("size: A4 portrait;", manual_css)
+        self.assertIn("is-a4-paper", manual_css)
 
         status_bad, _, _ = server.handle_api_path(
             "/api/manual/download",
@@ -8527,6 +8535,125 @@ class PowerPlanServerTest(unittest.TestCase):
             self.assertIsNotNone(img_match, f"示例教学第 {idx} 步缺少截图")
             img_file = WEB_ROOT / img_match.group(1)
             self.assertTrue(img_file.is_file(), f"示例教学截图不存在: {img_file}")
+
+    def test_audit_security_and_bug_fixes(self):
+        # 1. ZIP 路径安全：拒绝 Windows 盘符与 NTFS ADS 冒号
+        for bad in ("C:evil.txt", "sub/a:b.txt", "../escape.xlsx"):
+            with self.assertRaises(ValueError):
+                server.planning_store.safe_archive_member_parts(bad)
+
+        # 2. ZIP 解压实际字节硬上限（防 Zip Bomb 伪造 header）
+        import io
+        import tempfile
+        import zipfile
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("parameters.xlsx", b"A" * 4096)
+            target_dir = tmp_path / "zip_bomb_target"
+            with patch.object(server.planning_store, "SCHEME_ARCHIVE_MAX_UNCOMPRESSED_BYTES", 1024):
+                with self.assertRaises(ValueError):
+                    server.planning_store.PlanningStore(root=tmp_path / "zb_schemes").extract_scheme_archive(buf.getvalue(), target_dir)
+
+            # 3. EventBroker 满额 FIFO 淘汰最早订阅者并投递 None 哨兵
+            broker = server.analytics_engine.EventBroker(max_subscribers=4)
+            queues = [broker.subscribe() for _ in range(5)]
+            self.assertIsNone(queues[0].get_nowait())
+            self.assertEqual(broker.subscriber_count(), 4)
+            for q in queues[1:]:
+                broker.unsubscribe(q)
+
+            # 4. FileCache(copy_values=False) 显式 copy_result=True 应返回独立副本
+            tmp_file = tmp_path / "cache_probe.txt"
+            tmp_file.write_text("probe", encoding="utf-8")
+            cache = server.file_cache.FileCache("audit_probe", copy_values=False)
+            first = cache.get(tmp_file, lambda _: {"items": [1, 2]}, copy_result=True)
+            first["items"].append(99)
+            second = cache.get(tmp_file, lambda _: {"items": [1, 2]}, copy_result=True)
+            self.assertEqual(second["items"], [1, 2])
+
+            # 5. 批量扫参 & 气象工况派生权限隔离与归属写入
+            temp_store = server.planning_store.PlanningStore(root=tmp_path / "schemes")
+            with patch.object(server, "PLANNING_STORE", temp_store):
+                alice = {"id": 1, "username": "alice", "role": "user"}
+                temp_store.create_scheme("alice_base", owner_username="alice")
+                temp_store.create_scheme("bob_base", owner_username="bob")
+                # 预先建立属于 bob 的目标方案名，校验 alice 不可越权覆盖
+                temp_store.create_scheme("bob_base_load_1", owner_username="bob")
+                temp_store.create_scheme("alice_base_wx_conflict", owner_username="bob")
+
+                status_deny, _, _ = server.handle_sensitivity_generate(
+                    json.dumps({
+                        "base_scheme": "alice_base",
+                        "parameter_key": "load_scale",
+                        "values": [1.0],
+                        "prefix": "bob_base",
+                        "auto_queue": False,
+                    }).encode("utf-8"),
+                    current_user=alice,
+                )
+                self.assertEqual(status_deny, 404)
+
+                status_ok, _, body_ok = server.handle_sensitivity_generate(
+                    json.dumps({
+                        "base_scheme": "alice_base",
+                        "parameter_key": "load_scale",
+                        "values": [1.2],
+                        "prefix": "alice_sweep",
+                        "auto_queue": False,
+                    }).encode("utf-8"),
+                    current_user=alice,
+                )
+                self.assertEqual(status_ok, 200)
+                created_name = json.loads(body_ok.decode("utf-8"))["items"][0]["scheme"]
+                self.assertEqual(temp_store.scheme_owner_username(created_name), "alice")
+
+                status_wx_deny, _, _ = server.handle_apply_weather_scenario(
+                    json.dumps({
+                        "base_scheme": "alice_base",
+                        "scenario_tag": "wx_conflict",
+                        "temp_offset_c": -10,
+                        "auto_queue": False,
+                    }).encode("utf-8"),
+                    current_user=alice,
+                )
+                self.assertEqual(status_wx_deny, 404)
+
+                status_wx_ok, _, body_wx = server.handle_apply_weather_scenario(
+                    json.dumps({
+                        "base_scheme": "alice_base",
+                        "scenario_tag": "cold_ok",
+                        "temp_offset_c": -10,
+                        "auto_queue": False,
+                    }).encode("utf-8"),
+                    current_user=alice,
+                )
+                self.assertEqual(status_wx_ok, 200)
+                wx_scheme = json.loads(body_wx.decode("utf-8"))["scheme"]
+                self.assertEqual(temp_store.scheme_owner_username(wx_scheme), "alice")
+
+        # 6. 前后端关键回归断言（SQLite green_hourly、XSS 转义、i18n 动态更新、拓扑清理、--bg-canvas）
+        server_src = (WEB_ROOT / "server.py").read_text(encoding="utf-8")
+        self.assertIn('read_result_curve_sqlite_rows(res_path, "green_hourly")', server_src)
+        self.assertIn('rt_status in {"运行中", "计算中", "排队中"}', server_src)
+        self.assertIn("def _read_request_body(", server_src)
+
+        ui_kit = (WEB_ROOT / "assets" / "ui-kit.js").read_text(encoding="utf-8")
+        self.assertIn("${escapeHtml(item.label)}", ui_kit)
+        self.assertIn("${escapeHtml(reason)}", ui_kit)
+        self.assertIn("schedulePoll(30000)", ui_kit)
+
+        i18n_src = (WEB_ROOT / "assets" / "i18n.js").read_text(encoding="utf-8")
+        self.assertIn("textNodeLastTranslated", i18n_src)
+        self.assertIn("attrLastTranslated", i18n_src)
+
+        chart_src = (WEB_ROOT / "assets" / "chart-enhancer.js").read_text(encoding="utf-8")
+        self.assertIn("container._topoCleanup", chart_src)
+
+        manual_css = (WEB_ROOT / "assets" / "manual.css").read_text(encoding="utf-8")
+        self.assertNotIn("var(--bg-page)", manual_css)
+        self.assertIn("var(--bg-canvas)", manual_css)
 
 
 if __name__ == "__main__":

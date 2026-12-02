@@ -1106,13 +1106,25 @@
         try { sk?.redraw?.(); } catch (_) {}
         try { wf?.redraw?.(); } catch (_) {}
       };
-      if (container._insightRedrawHandler) {
-        window.removeEventListener("powerplan:themechange", container._insightRedrawHandler);
-        window.removeEventListener("resize", container._insightRedrawHandler);
+      let resizeTimer = 0;
+      const debouncedRedraw = () => {
+        if (resizeTimer) window.clearTimeout(resizeTimer);
+        resizeTimer = window.setTimeout(() => {
+          resizeTimer = 0;
+          if (!document.body.contains(container)) return;
+          redrawAll();
+        }, 120);
+      };
+      if (container._insightCleanup) {
+        container._insightCleanup();
       }
-      container._insightRedrawHandler = redrawAll;
+      container._insightCleanup = () => {
+        if (resizeTimer) window.clearTimeout(resizeTimer);
+        window.removeEventListener("powerplan:themechange", redrawAll);
+        window.removeEventListener("resize", debouncedRedraw);
+      };
       window.addEventListener("powerplan:themechange", redrawAll);
-      window.addEventListener("resize", redrawAll);
+      window.addEventListener("resize", debouncedRedraw);
       if (window.PowerPlanI18n) {
         window.PowerPlanI18n.translate(container, window.PowerPlanI18n.currentLanguage());
       }
@@ -1128,6 +1140,10 @@
    */
   async function loadAndRenderTopologyPanel(container, { scheme, filename = "", slot = "topology-panel" } = {}) {
     if (!container) return;
+    if (typeof container._topoCleanup === "function") {
+      container._topoCleanup();
+      container._topoCleanup = null;
+    }
     if (!scheme) {
       container.innerHTML = `<div class="empty-summary">${escapeHtml(tr("请先选择已有求解结果的方案"))}</div>`;
       return;
@@ -1525,10 +1541,13 @@
     });
 
     draw();
-    if (container._topoRedrawHandler) {
-      window.removeEventListener("powerplan:themechange", container._topoRedrawHandler);
+    if (typeof container._topoCleanup === "function") {
+      container._topoCleanup();
     }
-    container._topoRedrawHandler = draw;
+    container._topoCleanup = () => {
+      stopPlay();
+      window.removeEventListener("powerplan:themechange", draw);
+    };
     window.addEventListener("powerplan:themechange", draw);
     if (window.PowerPlanI18n) {
       window.PowerPlanI18n.translate(container, window.PowerPlanI18n.currentLanguage());

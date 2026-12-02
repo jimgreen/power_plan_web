@@ -165,6 +165,7 @@ COMPARISON_CURVE_SLICE_CACHE = file_cache.FileCache("comparison_curve_slice", ma
 LOAD_CURVE_TEMPLATE_CACHE = file_cache.FileCache("load_curve_templates", max_entries=8)
 STATIC_FILE_BYTES_CACHE = file_cache.FileCache("static_file_bytes", max_entries=256, copy_values=False)
 TASK_RESULT_FILE_LIST_CACHE = file_cache.FileCache("task_result_file_list", max_entries=256)
+FREQUENCY_WORKBOOK_CACHE = file_cache.FileCache("frequency_workbook", max_entries=32, copy_values=False)
 FREQUENCY_CURVE_DURATION_SECONDS = 3.0
 FREQUENCY_CURVE_STEP_SECONDS = 0.05
 FREQUENCY_CURVE_POINT_COUNT = int(round(FREQUENCY_CURVE_DURATION_SECONDS / FREQUENCY_CURVE_STEP_SECONDS)) + 1
@@ -464,39 +465,47 @@ class UserStore:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
+        self._last_session_cleanup = 0.0
         self._init_db()
 
     def _connect(self):
-        connection = sqlite3.connect(self.db_path)
+        connection = sqlite3.connect(self.db_path, timeout=5.0)
         connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA busy_timeout = 5000")
+        connection.execute("PRAGMA foreign_keys = ON")
         return connection
 
     def _init_db(self) -> None:
-        with closing(self._connect()) as connection:
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS users (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    username TEXT NOT NULL UNIQUE,
-                    password_salt TEXT NOT NULL,
-                    password_hash TEXT NOT NULL,
-                    role TEXT NOT NULL CHECK(role IN ('admin', 'user')),
-                    created_at TEXT NOT NULL
+        with self._lock:
+            with closing(self._connect()) as connection:
+                try:
+                    connection.execute("PRAGMA journal_mode = WAL")
+                except sqlite3.Error:
+                    pass
+                connection.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS users (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        username TEXT NOT NULL UNIQUE,
+                        password_salt TEXT NOT NULL,
+                        password_hash TEXT NOT NULL,
+                        role TEXT NOT NULL CHECK(role IN ('admin', 'user')),
+                        created_at TEXT NOT NULL
+                    )
+                    """
                 )
-                """
-            )
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS sessions (
-                    token TEXT PRIMARY KEY,
-                    user_id INTEGER NOT NULL,
-                    created_at TEXT NOT NULL,
-                    expires_at REAL NOT NULL,
-                    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+                connection.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS sessions (
+                        token TEXT PRIMARY KEY,
+                        user_id INTEGER NOT NULL,
+                        created_at TEXT NOT NULL,
+                        expires_at REAL NOT NULL,
+                        FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+                    )
+                    """
                 )
-                """
-            )
-            connection.commit()
+                connection.commit()
 
     def user_count(self) -> int:
         with closing(self._connect()) as connection:
@@ -558,12 +567,27 @@ class UserStore:
             connection.execute("DELETE FROM sessions WHERE token = ?", (token,))
             connection.commit()
 
+    def _cleanup_expired_sessions_if_due(self, now: float) -> None:
+        # 每 300 秒最多清理一次过期会话，避免高频只读鉴权触发 SQLite 写锁竞争
+        if now - self._last_session_cleanup < 300.0:
+            return
+        with self._lock:
+            if now - self._last_session_cleanup < 300.0:
+                return
+            self._last_session_cleanup = now
+            try:
+                with closing(self._connect()) as connection:
+                    connection.execute("DELETE FROM sessions WHERE expires_at <= ?", (now,))
+                    connection.commit()
+            except sqlite3.Error:
+                pass
+
     def user_for_session(self, token: str) -> dict | None:
         if not token:
             return None
         now = time.time()
+        self._cleanup_expired_sessions_if_due(now)
         with closing(self._connect()) as connection:
-            connection.execute("DELETE FROM sessions WHERE expires_at <= ?", (now,))
             row = connection.execute(
                 """
                 SELECT users.id, users.username, users.role, users.created_at
@@ -573,7 +597,6 @@ class UserStore:
                 """,
                 (token, now),
             ).fetchone()
-            connection.commit()
         return self._public_user(row) if row else None
 
     def list_users(self) -> list[dict]:
@@ -1741,7 +1764,7 @@ def list_evaluation_result_files(scheme: str) -> list[dict]:
     for path in sorted(folder.glob("*_results.xlsx"), key=lambda item: item.name):
         if path.is_file() and RESULT_WORKBOOK_RE.fullmatch(path.name) and not is_reliability_export_workbook(path):
             mtime = path.stat().st_mtime
-            stale_info = analytics_engine.build_stale_info(folder, path)
+            stale_info = analytics_engine.build_stale_info(folder, path, input_mtime=scheme_input_mtime)
             item = {
                 "name": path.name,
                 "modified_at": mtime,
@@ -2242,28 +2265,51 @@ def read_result_curve_sqlite_rows(result_path: Path, group_key: str, limit: int 
 def read_result_curve_sqlite_payload(result_path: Path, include_hourly_curves: bool = True) -> dict | None:
     if read_result_curve_sqlite_meta(result_path) is None:
         return None
-    curves = {
-        "green_daily": read_result_curve_sqlite_rows(result_path, "green_daily"),
-        "green_monthly": read_result_curve_sqlite_rows(result_path, "green_monthly"),
-        "green_hourly": read_result_curve_sqlite_rows(result_path, "green_hourly") if include_hourly_curves else [],
-        "safety_daily": read_result_curve_sqlite_rows(result_path, "safety_daily"),
-    }
-    if any(value is None for value in curves.values()):
+    db_path = result_curves_sqlite_path(result_path)
+    target_groups = ["green_daily", "green_monthly", "safety_daily"]
+    if include_hourly_curves:
+        target_groups.append("green_hourly")
+    grouped: dict[str, list[dict]] = {key: [] for key in ("green_daily", "green_monthly", "green_hourly", "safety_daily")}
+    placeholders = ",".join("?" for _ in target_groups)
+    sql = f"SELECT group_key, payload FROM curve_rows WHERE group_key IN ({placeholders}) ORDER BY group_key, row_index"
+    try:
+        with closing(sqlite3.connect(db_path)) as connection:
+            for group_key, payload in connection.execute(sql, target_groups):
+                row = json.loads(payload)
+                if isinstance(row, dict) and group_key in grouped:
+                    grouped[group_key].append(row)
+    except (OSError, sqlite3.Error, json.JSONDecodeError):
         return None
-    return curves
+    return grouped
 
 
 def read_comparison_curve_groups_from_sqlite(result_path: Path, include_hourly_curves: bool = True) -> dict | None:
     if read_result_curve_sqlite_meta(result_path) is None:
         return None
+    db_path = result_curves_sqlite_path(result_path)
     groups = {}
-    for comparison_key in COMPARISON_CURVE_GROUPS:
-        if comparison_key == "hourly" and not include_hourly_curves:
-            groups[comparison_key] = read_comparison_curve_group_headers_from_sqlite(result_path, comparison_key)
-        else:
-            groups[comparison_key] = read_comparison_curve_group_from_sqlite(result_path, comparison_key)
-        if groups[comparison_key] is None:
-            return None
+    try:
+        with closing(sqlite3.connect(db_path)) as connection:
+            for comparison_key in COMPARISON_CURVE_GROUPS:
+                result_group_key = COMPARISON_GROUP_TO_RESULT_CURVE_GROUP.get(comparison_key, "")
+                if not result_group_key:
+                    return None
+                headers_only = comparison_key == "hourly" and not include_hourly_curves
+                limit = 1 if headers_only else COMPARISON_CURVE_GROUPS.get(comparison_key, {}).get("limit")
+                sql = "SELECT payload FROM curve_rows WHERE group_key = ? ORDER BY row_index"
+                params: list[object] = [result_group_key]
+                if limit is not None:
+                    sql += " LIMIT ?"
+                    params.append(limit)
+                rows = [json.loads(payload) for (payload,) in connection.execute(sql, params)]
+                clean_rows = [row for row in rows if isinstance(row, dict)]
+                groups[comparison_key] = result_curve_rows_to_comparison_group(
+                    clean_rows,
+                    selected_names=None,
+                    headers_only=headers_only,
+                )
+    except (OSError, sqlite3.Error, json.JSONDecodeError):
+        return None
     return groups
 
 
@@ -2376,10 +2422,32 @@ def result_curve_file_signature(path: Path):
         return None
 
 
+_SPLIT_RESULT_VERIFIED_LOCK = threading.Lock()
+_SPLIT_RESULT_VERIFIED_SIGNATURES: OrderedDict[Path, tuple[int, int]] = OrderedDict()
+_SPLIT_RESULT_VERIFIED_MAX = 512
+
+
+def _mark_split_result_verified(resolved: Path, signature: tuple[int, int]) -> None:
+    with _SPLIT_RESULT_VERIFIED_LOCK:
+        _SPLIT_RESULT_VERIFIED_SIGNATURES[resolved] = signature
+        _SPLIT_RESULT_VERIFIED_SIGNATURES.move_to_end(resolved)
+        while len(_SPLIT_RESULT_VERIFIED_SIGNATURES) > _SPLIT_RESULT_VERIFIED_MAX:
+            _SPLIT_RESULT_VERIFIED_SIGNATURES.popitem(last=False)
+
+
 def ensure_split_result_workbook(path: Path) -> None:
     curve_path = result_curves_workbook_path(path)
     if not path.exists():
         return
+    try:
+        resolved = path.resolve()
+        signature = file_cache.file_signature(resolved)
+    except OSError:
+        return
+    with _SPLIT_RESULT_VERIFIED_LOCK:
+        if _SPLIT_RESULT_VERIFIED_SIGNATURES.get(resolved) == signature:
+            _SPLIT_RESULT_VERIFIED_SIGNATURES.move_to_end(resolved)
+            return
     curve_sheet_names = ["供能日曲线", "供能月曲线", "安全日曲线", "调度结果"]
     try:
         workbook = load_workbook(path, read_only=True, data_only=True)
@@ -2387,6 +2455,7 @@ def ensure_split_result_workbook(path: Path) -> None:
         return
     try:
         if not any(sheet_name in workbook.sheetnames for sheet_name in curve_sheet_names):
+            _mark_split_result_verified(resolved, signature)
             return
         curve_payload = (
             {"results": {"curves": read_result_curves_from_workbook(workbook, include_hourly_curves=True)}}
@@ -2402,15 +2471,24 @@ def ensure_split_result_workbook(path: Path) -> None:
         workbook = load_workbook(path)
     except RESULT_WORKBOOK_READ_ERRORS:
         return
-    tmp_path = path.with_name(f".{path.name}.tmp")
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    os.close(fd)
+    tmp_path = Path(tmp_name)
     try:
         for sheet_name in curve_sheet_names:
             if sheet_name in workbook.sheetnames:
                 workbook.remove(workbook[sheet_name])
         file_ops.save_workbook_with_retry(workbook, tmp_path, "结果文件")
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
     finally:
         workbook.close()
     replace_result_workbook_with_retry(tmp_path, path)
+    try:
+        _mark_split_result_verified(resolved, file_cache.file_signature(resolved))
+    except OSError:
+        pass
 
 
 def read_comparison_curve_groups(path: Path, fallback_workbook=None, include_hourly_curves: bool = True) -> dict:
@@ -6148,7 +6226,7 @@ def frequency_8760_display_rows_from_summaries(summaries: list[dict], scheme_pay
     return rows
 
 
-def read_frequency_8760_display_rows(path: Path, scheme_payload: dict | None = None) -> list[dict]:
+def _load_frequency_8760_summaries_uncached(path: Path) -> list[dict]:
     try:
         workbook = load_workbook(path, read_only=True, data_only=True)
     except RESULT_WORKBOOK_READ_ERRORS:
@@ -6156,17 +6234,46 @@ def read_frequency_8760_display_rows(path: Path, scheme_payload: dict | None = N
     try:
         if "频率8760结果" not in workbook.sheetnames:
             return []
-        sheet = workbook["频率8760结果"]
-        raw_rows = list(sheet.iter_rows(values_only=True))
+        return worksheet_dict_rows(workbook["频率8760结果"])
     finally:
         workbook.close()
-    if not raw_rows:
+
+
+def _load_frequency_time_curves_index_uncached(path: Path) -> dict:
+    try:
+        workbook = load_workbook(path, read_only=True, data_only=True)
+    except RESULT_WORKBOOK_READ_ERRORS as exc:
+        raise ValueError(f"频率曲线文件无法读取: {path.name}") from exc
+    try:
+        if "频率8760结果" not in workbook.sheetnames or "频率曲线" not in workbook.sheetnames:
+            raise ValueError("频率曲线文件缺少频率8760结果或频率曲线工作表")
+        summaries = worksheet_dict_rows(workbook["频率8760结果"])
+        curves_by_hour: dict[int, dict[str, dict]] = {}
+        for row in worksheet_dict_rows(workbook["频率曲线"]):
+            hour_val = int(frequency_number(row.get("hour_index")) or 0)
+            if hour_val <= 0:
+                continue
+            curve_type = str(row.get("curve_type", "")).strip()
+            bucket = curves_by_hour.setdefault(hour_val, {})
+            if curve_type == "最高频率曲线":
+                bucket["high"] = row
+            elif curve_type == "最低频率曲线":
+                bucket["low"] = row
+        return {"summaries": summaries, "curves_by_hour": curves_by_hour}
+    finally:
+        workbook.close()
+
+
+def read_frequency_8760_display_rows(path: Path, scheme_payload: dict | None = None) -> list[dict]:
+    if not path.exists():
         return []
-    headers = [str(value or "").strip() for value in raw_rows[0]]
-    summaries = [
-        {headers[index]: value for index, value in enumerate(row) if index < len(headers) and headers[index]}
-        for row in raw_rows[1:]
-    ]
+    summaries = FREQUENCY_WORKBOOK_CACHE.get_readonly(
+        path,
+        _load_frequency_8760_summaries_uncached,
+        variant="frequency_8760_summaries_v1",
+    )
+    if not summaries:
+        return []
     return frequency_8760_display_rows_from_summaries(summaries, scheme_payload)
 
 
@@ -6180,29 +6287,22 @@ def read_frequency_time_curve_payload(
 ) -> dict:
     if not path.exists():
         raise FileNotFoundError(f"频率曲线文件不存在: {path.name}")
-    try:
-        workbook = load_workbook(path, read_only=True, data_only=True)
-    except RESULT_WORKBOOK_READ_ERRORS as exc:
-        raise ValueError(f"频率曲线文件无法读取: {path.name}") from exc
-    try:
-        if "频率8760结果" not in workbook.sheetnames or "频率曲线" not in workbook.sheetnames:
-            raise ValueError("频率曲线文件缺少频率8760结果或频率曲线工作表")
-        summaries = worksheet_dict_rows(workbook["频率8760结果"])
-        target_summary = select_frequency_time_summary(summaries, hour_index=hour_index, month=month, day=day, hour=hour)
-        target_hour = int(frequency_number(target_summary.get("hour_index")) or 0)
-        if target_hour <= 0:
-            raise ValueError("频率曲线文件中的小时序号无效")
-        curve_rows = [
-            row
-            for row in worksheet_dict_rows(workbook["频率曲线"])
-            if int(frequency_number(row.get("hour_index")) or 0) == target_hour
-        ]
-    finally:
-        workbook.close()
-    if not curve_rows:
+    cached = FREQUENCY_WORKBOOK_CACHE.get_readonly(
+        path,
+        _load_frequency_time_curves_index_uncached,
+        variant="frequency_curves_by_hour_v1",
+    )
+    summaries = cached.get("summaries") or []
+    curves_by_hour = cached.get("curves_by_hour") or {}
+    target_summary = select_frequency_time_summary(summaries, hour_index=hour_index, month=month, day=day, hour=hour)
+    target_hour = int(frequency_number(target_summary.get("hour_index")) or 0)
+    if target_hour <= 0:
+        raise ValueError("频率曲线文件中的小时序号无效")
+    bucket = curves_by_hour.get(target_hour)
+    if not bucket:
         raise ValueError(f"未找到第{target_hour}小时的频率曲线")
-    high_curve = next((row for row in curve_rows if str(row.get("curve_type", "")).strip() == "最高频率曲线"), None)
-    low_curve = next((row for row in curve_rows if str(row.get("curve_type", "")).strip() == "最低频率曲线"), None)
+    high_curve = bucket.get("high")
+    low_curve = bucket.get("low")
     if high_curve is None or low_curve is None:
         raise ValueError(f"第{target_hour}小时的高频曲线或低频曲线缺失")
     selection = frequency_time_selection_payload(target_summary)
@@ -8296,25 +8396,41 @@ def import_time_series_file(filename: str, content: bytes) -> dict:
     return normalize_imported_time_series(headers, rows, filename)
 
 
+TIME_SERIES_IMPORT_MAX_BYTES = 32 * 1024 * 1024
+TIME_SERIES_IMPORT_MAX_SCAN_ROWS = 100000
+
+
 def read_time_series_csv(content: bytes) -> tuple[list[str], list[dict[str, object]]]:
+    if len(content) > TIME_SERIES_IMPORT_MAX_BYTES:
+        raise ValueError("导入文件过大，请控制在 32MB 以内")
     text = decode_csv_text(content)
     reader = csv.DictReader(StringIO(text))
     headers = [str(header or "").strip() for header in (reader.fieldnames or [])]
-    rows = [row for row in reader if any(str(value or "").strip() for value in row.values())]
+    rows: list[dict[str, object]] = []
+    for row in reader:
+        if not any(str(value or "").strip() for value in row.values()):
+            continue
+        rows.append(row)
+        if len(rows) > TIME_SERIES_IMPORT_MAX_SCAN_ROWS:
+            raise ValueError(f"导入文件数据行数超过上限（{TIME_SERIES_IMPORT_MAX_SCAN_ROWS} 行），请精简后重试")
     return headers, rows
 
 
 def read_time_series_xlsx(content: bytes) -> tuple[list[str], list[dict[str, object]]]:
+    if len(content) > TIME_SERIES_IMPORT_MAX_BYTES:
+        raise ValueError("导入文件过大，请控制在 32MB 以内")
     workbook = load_workbook(BytesIO(content), read_only=True, data_only=True)
     try:
         sheet = workbook.active
         row_iter = sheet.iter_rows(values_only=True)
         headers = [str(value or "").strip() for value in next(row_iter, ())]
-        rows = []
+        rows: list[dict[str, object]] = []
         for values in row_iter:
             if not any(value not in ("", None) for value in values):
                 continue
             rows.append({headers[index]: value if index < len(values) else "" for index, value in enumerate(values) if index < len(headers)})
+            if len(rows) > TIME_SERIES_IMPORT_MAX_SCAN_ROWS:
+                raise ValueError(f"导入文件数据行数超过上限（{TIME_SERIES_IMPORT_MAX_SCAN_ROWS} 行），请精简后重试")
         return headers, rows
     finally:
         workbook.close()
@@ -9885,6 +10001,8 @@ def handle_sensitivity_generate(body: bytes, current_user: dict | None = None) -
         combos: list[tuple[float, float | None]] = (
             [(v1, v2) for v1 in values for v2 in values_2] if param_meta_2 else [(v1, None) for v1 in values]
         )
+        # 预校验所有目标方案名写权限，避免越权覆盖他人方案或写到一半失败
+        planned_targets: list[tuple[float, float | None, str]] = []
         for val, val2 in combos:
             if param_meta_2 is not None and val2 is not None:
                 target_name = (
@@ -9896,16 +10014,18 @@ def handle_sensitivity_generate(body: bytes, current_user: dict | None = None) -
             target_name = planning_store.validate_scheme_name(target_name)
             if target_name == base_scheme:
                 target_name = f"{target_name}_case"
+            target_name = ensure_planning_copy_target_access(target_name, current_user)
+            planned_targets.append((val, val2, target_name))
+
+        for val, val2, target_name in planned_targets:
             mutated = _apply_sensitivity_value(base_payload, parameter_key, val)
             if param_meta_2 is not None and val2 is not None:
                 mutated = _apply_sensitivity_value(mutated, parameter_key_2, val2)
             mutated["scheme"] = target_name
+            existed_before = PLANNING_STORE.scheme_dir(target_name).exists()
             PLANNING_STORE.write_scheme(target_name, mutated)
-            if owner and hasattr(USER_STORE, "set_scheme_owner"):
-                try:
-                    USER_STORE.set_scheme_owner(target_name, owner)
-                except Exception:
-                    pass
+            if owner and (not existed_before or not PLANNING_STORE.scheme_owner_username(target_name)):
+                PLANNING_STORE.write_scheme_meta(target_name, PLANNING_STORE.build_scheme_meta(owner))
             queued = False
             if auto_queue:
                 TASK_SCHEDULER.enqueue("optimization", target_name, OPTIMIZATION_RESULT_WORKBOOK_NAME)
@@ -9964,12 +10084,18 @@ def handle_sensitivity_retry_failed(body: bytes, current_user: dict | None = Non
                 continue
             rt = OPTIMIZATION_RUNTIME.runtimes().get(clean)
             rt_status = rt.status if rt else ""
-            if rt_status == "计算中" or TASK_SCHEDULER.is_queued("optimization", clean, OPTIMIZATION_RESULT_WORKBOOK_NAME):
+            if rt_status in {"运行中", "计算中", "排队中"} or TASK_SCHEDULER.is_queued(
+                "optimization", clean, OPTIMIZATION_RESULT_WORKBOOK_NAME
+            ):
                 skipped.append(clean)
                 continue
             res_path = optimization_result_workbook_path(clean)
             stale_info = analytics_engine.build_stale_info(PLANNING_STORE.scheme_dir(clean), res_path)
-            needs_run = (not res_path.exists()) or rt_status in {"计算失败", "已停止"} or bool(stale_info.get("is_stale"))
+            needs_run = (
+                (not res_path.exists())
+                or rt_status in {"失败", "超时", "计算中止", "计算失败", "已停止"}
+                or bool(stale_info.get("is_stale"))
+            )
             if needs_run:
                 TASK_SCHEDULER.enqueue("optimization", clean, OPTIMIZATION_RESULT_WORKBOOK_NAME)
                 requeued.append(clean)
@@ -10150,7 +10276,7 @@ def handle_analysis_insights(query: str = "", current_user: dict | None = None) 
     green_table = results.get("green_table") or []
 
     def _load_hourly() -> list[dict]:
-        rows = read_result_curve_sqlite_rows(res_path, "hourly")
+        rows = read_result_curve_sqlite_rows(res_path, "green_hourly")
         if rows:
             return rows
         full_disp = read_result_workbook_display_payload(res_path, include_hourly_curves=True)
@@ -10193,6 +10319,7 @@ def handle_apply_weather_scenario(body: bytes, current_user: dict | None = None)
         target_name = planning_store.validate_scheme_name(f"{base_scheme}_{clean_tag}")
         if target_name == base_scheme:
             target_name = planning_store.validate_scheme_name(f"{base_scheme}_wx")
+        target_name = ensure_planning_copy_target_access(target_name, current_user)
 
         mutated = deepcopy(base_payload)
         solar_keep = max(0.0, 1.0 - snow_attenuation_pct / 100.0)
@@ -10231,13 +10358,11 @@ def handle_apply_weather_scenario(body: bytes, current_user: dict | None = None)
                     pass
 
         mutated["scheme"] = target_name
+        existed_before = PLANNING_STORE.scheme_dir(target_name).exists()
         PLANNING_STORE.write_scheme(target_name, mutated)
         owner = str((current_user or {}).get("username") or "").strip()
-        if owner and hasattr(USER_STORE, "set_scheme_owner"):
-            try:
-                USER_STORE.set_scheme_owner(target_name, owner)
-            except Exception:
-                pass
+        if owner and (not existed_before or not PLANNING_STORE.scheme_owner_username(target_name)):
+            PLANNING_STORE.write_scheme_meta(target_name, PLANNING_STORE.build_scheme_meta(owner))
         queued = False
         if auto_queue:
             TASK_SCHEDULER.enqueue("optimization", target_name, OPTIMIZATION_RESULT_WORKBOOK_NAME)
@@ -10821,6 +10946,10 @@ def resolve_static_path(request_path: str) -> Path:
     return candidate
 
 
+MAX_JSON_REQUEST_BODY_BYTES = 16 * 1024 * 1024
+MAX_UPLOAD_REQUEST_BODY_BYTES = 80 * 1024 * 1024
+
+
 class PowerPlanHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "PowerPlan/1.0"
@@ -10828,6 +10957,35 @@ class PowerPlanHandler(BaseHTTPRequestHandler):
     def _current_user(self) -> dict | None:
         token = _session_token_from_cookie(self.headers.get("Cookie"))
         return _authenticated_user(token)
+
+    def _request_body_limit(self, path: str) -> int:
+        if any(marker in path for marker in ("/import", "/upload")):
+            return MAX_UPLOAD_REQUEST_BODY_BYTES
+        return MAX_JSON_REQUEST_BODY_BYTES
+
+    def _read_request_body(self, max_bytes: int) -> bytes | None:
+        raw_len = str(self.headers.get("Content-Length", "0") or "0").strip()
+        try:
+            length = int(raw_len)
+        except ValueError:
+            self.close_connection = True
+            self._send(*_json_response({"error": "bad_request", "message": "非法的 Content-Length 请求头"}, HTTPStatus.BAD_REQUEST))
+            return None
+        if length < 0:
+            self.close_connection = True
+            self._send(*_json_response({"error": "bad_request", "message": "非法的 Content-Length 请求头"}, HTTPStatus.BAD_REQUEST))
+            return None
+        if length > max_bytes:
+            self.close_connection = True
+            limit_mb = max(1, max_bytes // (1024 * 1024))
+            self._send(
+                *_json_response(
+                    {"error": "payload_too_large", "message": f"请求体过大，超过上限（{limit_mb} MB）"},
+                    HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                )
+            )
+            return None
+        return self.rfile.read(length) if length else b"{}"
 
     def _handle_sse_events(self) -> None:
         """推送实时任务与计算状态变更事件（Server-Sent Events）。"""
@@ -10845,7 +11003,10 @@ class PowerPlanHandler(BaseHTTPRequestHandler):
             self.wfile.flush()
             while True:
                 try:
-                    event_name, data = sub.get(timeout=15.0)
+                    item = sub.get(timeout=15.0)
+                    if item is None:
+                        break
+                    event_name, data = item
                     msg = f"event: {event_name}\ndata: {json.dumps(data, ensure_ascii=False, separators=(',', ':'))}\n\n"
                     self.wfile.write(msg.encode("utf-8"))
                     self.wfile.flush()
@@ -10944,63 +11105,68 @@ class PowerPlanHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
-        length = int(self.headers.get("Content-Length", "0"))
-        body = self.rfile.read(length) if length else b"{}"
-        if parsed.path.startswith("/api/"):
-            token = _session_token_from_cookie(self.headers.get("Cookie"))
-            current_user = _authenticated_user(token)
-            if parsed.path.startswith("/api/auth/"):
-                status, headers, response_body = safe_api_call(lambda: handle_auth_api_path(parsed.path, "POST", body, token))
-                self._send(status, headers, response_body)
-                return
-            if parsed.path.startswith("/api/users"):
-                status, headers, response_body = safe_api_call(lambda: handle_users_api_path(parsed.path, "POST", body, current_user))
-                self._send(status, headers, response_body)
-                return
-            if not current_user:
-                status, headers, response_body = _unauthorized_response()
-                self._send(status, headers, response_body)
-                return
-            if parsed.path.startswith("/api/planning/"):
-                status, headers, response_body = safe_api_call(
-                    lambda: handle_planning_api_path(parsed.path, "POST", body, current_user=current_user)
-                )
-                self._send(status, headers, response_body)
-                return
-            if parsed.path == "/api/evaluation/control":
-                status, headers, response_body = safe_api_call(
-                    lambda: handle_control_path(parsed.path, body, current_user=current_user)
-                )
-                self._send(status, headers, response_body)
-                return
-            if parsed.path.startswith("/api/evaluation/"):
-                status, headers, response_body = safe_api_call(
-                    lambda: handle_evaluation_results_api_path(
-                        parsed.path,
-                        "POST",
-                        body,
-                        current_user=current_user,
-                    )
-                )
-                self._send(status, headers, response_body)
-                return
-            status, headers, response_body = safe_api_call(lambda: handle_control_path(parsed.path, body, current_user=current_user))
+        if not parsed.path.startswith("/api/"):
+            self.close_connection = True
+            self._send_text(HTTPStatus.NOT_FOUND, "Not Found")
+            return
+        token = _session_token_from_cookie(self.headers.get("Cookie"))
+        current_user = _authenticated_user(token)
+        if not parsed.path.startswith("/api/auth/") and not parsed.path.startswith("/api/users") and not current_user:
+            self.close_connection = True
+            status, headers, response_body = _unauthorized_response()
             self._send(status, headers, response_body)
             return
-        self._send_text(HTTPStatus.NOT_FOUND, "Not Found")
+        body = self._read_request_body(self._request_body_limit(parsed.path))
+        if body is None:
+            return
+        if parsed.path.startswith("/api/auth/"):
+            status, headers, response_body = safe_api_call(lambda: handle_auth_api_path(parsed.path, "POST", body, token))
+            self._send(status, headers, response_body)
+            return
+        if parsed.path.startswith("/api/users"):
+            status, headers, response_body = safe_api_call(lambda: handle_users_api_path(parsed.path, "POST", body, current_user))
+            self._send(status, headers, response_body)
+            return
+        if parsed.path.startswith("/api/planning/"):
+            status, headers, response_body = safe_api_call(
+                lambda: handle_planning_api_path(parsed.path, "POST", body, current_user=current_user)
+            )
+            self._send(status, headers, response_body)
+            return
+        if parsed.path == "/api/evaluation/control":
+            status, headers, response_body = safe_api_call(
+                lambda: handle_control_path(parsed.path, body, current_user=current_user)
+            )
+            self._send(status, headers, response_body)
+            return
+        if parsed.path.startswith("/api/evaluation/"):
+            status, headers, response_body = safe_api_call(
+                lambda: handle_evaluation_results_api_path(
+                    parsed.path,
+                    "POST",
+                    body,
+                    current_user=current_user,
+                )
+            )
+            self._send(status, headers, response_body)
+            return
+        status, headers, response_body = safe_api_call(lambda: handle_control_path(parsed.path, body, current_user=current_user))
+        self._send(status, headers, response_body)
 
     def do_PUT(self) -> None:
         parsed = urlparse(self.path)
-        length = int(self.headers.get("Content-Length", "0"))
-        body = self.rfile.read(length) if length else b"{}"
         token = _session_token_from_cookie(self.headers.get("Cookie"))
         current_user = _authenticated_user(token)
-        if parsed.path.startswith("/api/users"):
-            status, headers, response_body = safe_api_call(lambda: handle_users_api_path(parsed.path, "PUT", body, current_user))
+        if parsed.path.startswith("/api/") and not parsed.path.startswith("/api/users") and not current_user:
+            self.close_connection = True
+            status, headers, response_body = _unauthorized_response()
             self._send(status, headers, response_body)
             return
-        if parsed.path.startswith("/api/") and not current_user:
-            status, headers, response_body = _unauthorized_response()
+        body = self._read_request_body(self._request_body_limit(parsed.path))
+        if body is None:
+            return
+        if parsed.path.startswith("/api/users"):
+            status, headers, response_body = safe_api_call(lambda: handle_users_api_path(parsed.path, "PUT", body, current_user))
             self._send(status, headers, response_body)
             return
         if parsed.path.startswith("/api/planning/"):

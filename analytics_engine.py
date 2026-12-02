@@ -31,27 +31,37 @@ _RESULT_FILE_MARKERS = (
 
 
 class EventBroker:
-    """线程安全的轻量级 SSE 事件总线。"""
+    """线程安全的轻量级 SSE 事件总线（OrderedDict FIFO 淘汰并投递关闭哨兵，防止泄漏）。"""
 
     def __init__(self, max_subscribers: int = 64) -> None:
         self._lock = threading.Lock()
-        self._subscribers: set[queue.Queue[tuple[str, dict[str, Any]]]] = set()
+        self._subscribers: dict[queue.Queue[tuple[str, dict[str, Any]] | None], float] = {}
         self._max_subscribers = max(4, int(max_subscribers))
         self._seq = 0
 
-    def subscribe(self) -> queue.Queue[tuple[str, dict[str, Any]]]:
-        q: queue.Queue[tuple[str, dict[str, Any]]] = queue.Queue(maxsize=64)
+    def subscribe(self) -> queue.Queue[tuple[str, dict[str, Any]] | None]:
+        q: queue.Queue[tuple[str, dict[str, Any]] | None] = queue.Queue(maxsize=64)
+        evicted: queue.Queue[tuple[str, dict[str, Any]] | None] | None = None
         with self._lock:
             if len(self._subscribers) >= self._max_subscribers:
-                # 丢弃最早的空闲订阅防止内存增长
-                oldest = next(iter(self._subscribers))
-                self._subscribers.discard(oldest)
-            self._subscribers.add(q)
+                # FIFO 淘汰最早订阅者并投递 None 哨兵使其优雅断开释放线程
+                evicted = next(iter(self._subscribers))
+                self._subscribers.pop(evicted, None)
+            self._subscribers[q] = time.monotonic()
+        if evicted is not None:
+            try:
+                evicted.put_nowait(None)
+            except queue.Full:
+                try:
+                    evicted.get_nowait()
+                    evicted.put_nowait(None)
+                except Exception:
+                    pass
         return q
 
-    def unsubscribe(self, q: queue.Queue[tuple[str, dict[str, Any]]]) -> None:
+    def unsubscribe(self, q: queue.Queue[tuple[str, dict[str, Any]] | None]) -> None:
         with self._lock:
-            self._subscribers.discard(q)
+            self._subscribers.pop(q, None)
 
     def subscriber_count(self) -> int:
         with self._lock:
@@ -61,7 +71,7 @@ class EventBroker:
         with self._lock:
             self._seq += 1
             msg = (str(event_name or "message"), {"seq": self._seq, "ts": int(time.time() * 1000), **(payload or {})})
-            targets = list(self._subscribers)
+            targets = list(self._subscribers.keys())
         for q in targets:
             try:
                 q.put_nowait(msg)
@@ -119,13 +129,18 @@ def compute_scheme_input_mtime(scheme_dir: Path) -> float:
     return latest
 
 
-def build_stale_info(scheme_dir: Path, artifact_path: Path | None) -> dict[str, Any]:
+def build_stale_info(
+    scheme_dir: Path,
+    artifact_path: Path | None,
+    *,
+    input_mtime: float | None = None,
+) -> dict[str, Any]:
     """比对方案参数与结果文件修改时间，返回陈旧结果状态信息。"""
-    input_mtime = compute_scheme_input_mtime(scheme_dir)
+    resolved_input_mtime = compute_scheme_input_mtime(scheme_dir) if input_mtime is None else float(input_mtime or 0.0)
     if not artifact_path or not artifact_path.exists():
         return {
             "is_stale": False,
-            "scheme_updated_at": _format_ts(input_mtime),
+            "scheme_updated_at": _format_ts(resolved_input_mtime),
             "result_updated_at": "",
             "reason": "",
         }
@@ -134,13 +149,13 @@ def build_stale_info(scheme_dir: Path, artifact_path: Path | None) -> dict[str, 
     except OSError:
         result_mtime = 0.0
     # 留 1.5 秒文件系统时间戳容差，避免同一次求解写入误报
-    is_stale = bool(input_mtime > 0 and result_mtime > 0 and (input_mtime - result_mtime) > 1.5)
+    is_stale = bool(resolved_input_mtime > 0 and result_mtime > 0 and (resolved_input_mtime - result_mtime) > 1.5)
     reason = ""
     if is_stale:
-        reason = f"方案参数于 {_format_ts(input_mtime)} 更新，晚于当前结果（{_format_ts(result_mtime)}），建议重新计算"
+        reason = f"方案参数于 {_format_ts(resolved_input_mtime)} 更新，晚于当前结果（{_format_ts(result_mtime)}），建议重新计算"
     return {
         "is_stale": is_stale,
-        "scheme_updated_at": _format_ts(input_mtime),
+        "scheme_updated_at": _format_ts(resolved_input_mtime),
         "result_updated_at": _format_ts(result_mtime),
         "reason": reason,
     }

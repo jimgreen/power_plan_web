@@ -1169,9 +1169,11 @@
   const enPartialList = buildPartialList(enTranslations);
   const ruPartialList = buildPartialList(ruTranslations);
 
-  // 使用 WeakMap 保存原始中文文本，确保三语之间任意切换不丢字、不串词
+  // 使用 WeakMap 保存原始中文文本与上次翻译结果，确保三语切换不丢字且业务动态更新不被旧缓存倒灌覆盖
   const textNodeOrigins = new WeakMap();
+  const textNodeLastTranslated = new WeakMap();
   const attrOrigins = new WeakMap();
+  const attrLastTranslated = new WeakMap();
 
   const ignoredTags = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "SVG", "CANVAS"]);
   const tooltipOverflowSelector = ".main-nav a, button, .tab, .result-tab, .summary-tab, .task-type-tab, .scheme-item, .scheme-result-item, th";
@@ -1336,22 +1338,24 @@
     if (!node || !node.nodeValue || !node.nodeValue.trim()) return;
     if (isIgnored(node.parentElement)) return;
     if (node.parentElement?.closest("#languageSelect")) return;
+    const currentVal = node.nodeValue;
     let origin = textNodeOrigins.get(node);
+    const lastOut = textNodeLastTranslated.get(node);
     if (origin === undefined) {
-      origin = node.nodeValue;
+      origin = currentVal;
       textNodeOrigins.set(node, origin);
-    } else if (language === "zh-CN") {
-      const currentVal = node.nodeValue;
+    } else if (currentVal !== origin && currentVal !== lastOut) {
+      // 业务脚本动态写入了全新文本，立即同步更新原文基准，防止被旧缓存倒灌覆盖
       if (
         currentVal !== translateText(origin, "en-US") &&
-        currentVal !== translateText(origin, "ru-RU") &&
-        currentVal !== origin
+        currentVal !== translateText(origin, "ru-RU")
       ) {
         origin = currentVal;
         textNodeOrigins.set(node, origin);
       }
     }
     const translated = translateText(origin, language);
+    textNodeLastTranslated.set(node, translated);
     if (translated !== node.nodeValue) node.nodeValue = translated;
   }
 
@@ -1377,14 +1381,27 @@
         stored = {};
         attrOrigins.set(element, stored);
       }
+      let lastMap = attrLastTranslated.get(element);
+      if (!lastMap) {
+        lastMap = {};
+        attrLastTranslated.set(element, lastMap);
+      }
       ["aria-label", "placeholder", "title"].forEach((name) => {
         if (!element.hasAttribute(name)) return;
         if (name === "title" && element.dataset.i18nAutoTitle === "1") return;
         const currentAttr = element.getAttribute(name);
         if (stored[name] === undefined) {
           stored[name] = currentAttr;
+        } else if (
+          currentAttr !== stored[name] &&
+          currentAttr !== lastMap[name] &&
+          currentAttr !== translateText(stored[name], "en-US") &&
+          currentAttr !== translateText(stored[name], "ru-RU")
+        ) {
+          stored[name] = currentAttr;
         }
         const translated = translateText(stored[name], language);
+        lastMap[name] = translated;
         if (translated !== currentAttr) element.setAttribute(name, translated);
       });
     });

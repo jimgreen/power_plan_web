@@ -192,9 +192,11 @@
     const prefix = document.getElementById("sensPrefixInput")?.value.trim() || "";
     const autoQueue = Boolean(document.getElementById("sensAutoQueue")?.checked);
     const parseNums = (txt) =>
-      txt
+      String(txt || "")
         .split(/[,，\s]+/)
-        .map((s) => Number(s.trim()))
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .map((s) => Number(s))
         .filter((n) => Number.isFinite(n));
     const values = parseNums(rawText);
     const values2 = parameterKey2 ? parseNums(rawText2) : [];
@@ -202,8 +204,17 @@
       window.PowerPlanUI?.toast?.("请选择基准方案并填写有效的扫描数值序列", { level: "warn" });
       return;
     }
+    if (parameterKey2 && parameterKey2 === parameterKey) {
+      window.PowerPlanUI?.toast?.("第二参数不能与第一参数相同，请更换后再生成", { level: "warn" });
+      return;
+    }
     if (parameterKey2 && !values2.length) {
       window.PowerPlanUI?.toast?.("请填写第二参数的有效扫描序列", { level: "warn" });
+      return;
+    }
+    const totalCombos = values.length * (parameterKey2 ? values2.length : 1);
+    if (totalCombos > 36) {
+      window.PowerPlanUI?.toast?.(`当前组合共 ${totalCombos} 个情景，超过单次上限（36 个），请适当精简扫描点数`, { level: "warn" });
       return;
     }
     const btn = document.getElementById("sensGenerateBtn");
@@ -605,9 +616,22 @@
       renderChart();
     });
     window.addEventListener("powerplan:themechange", renderChart);
-    window.addEventListener("resize", renderChart);
+    let resizeTimer = 0;
+    window.addEventListener("resize", () => {
+      if (resizeTimer) window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(() => {
+        resizeTimer = 0;
+        renderChart();
+      }, 120);
+    });
+    let sseRefreshTimer = 0;
     window.PowerPlanEvents?.on?.("tasks", () => {
-      if (!document.hidden && state.trackedItems.length) refreshSummary().catch(() => null);
+      if (document.hidden || !state.trackedItems.length) return;
+      if (sseRefreshTimer) window.clearTimeout(sseRefreshTimer);
+      sseRefreshTimer = window.setTimeout(() => {
+        sseRefreshTimer = 0;
+        refreshSummary().catch(() => null);
+      }, 600);
     });
     loadSchemes().catch((err) => window.PowerPlanUI?.toast?.(err.message || "初始化失败", { level: "error" }));
     state.pollTimer = window.setInterval(() => {

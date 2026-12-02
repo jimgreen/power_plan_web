@@ -1309,8 +1309,13 @@ function maxTimeChartHeight() {
 
 async function api(path, options = {}) {
   if (window.PowerPlanUI?.fetchJson && (!options.method || String(options.method).toUpperCase() === "GET")) {
-    const isSchemeDetail = path.startsWith("/api/planning/schemes/") && !path.includes("/time-series");
-    const slot = isSchemeDetail ? "planning-scheme-detail" : "";
+    const isSchemeTimeSeries = path.startsWith("/api/planning/schemes/") && path.includes("/time-series");
+    const isSchemeDetail = path.startsWith("/api/planning/schemes/") && !isSchemeTimeSeries;
+    const slot = isSchemeDetail
+      ? "planning-scheme-detail"
+      : isSchemeTimeSeries
+        ? "planning-scheme-timeseries"
+        : "";
     try {
       return await window.PowerPlanUI.fetchJson(path, {
         ...options,
@@ -2095,6 +2100,70 @@ function buildMultiSeriesYAxes(visibleSpecs, scalesByKey, width, padding, plotHe
     .join("");
 }
 
+function arrayMinMax(values, fallbackMin = 0, fallbackMax = 1) {
+  if (!Array.isArray(values) || !values.length) return { min: fallbackMin, max: fallbackMax };
+  let min = Infinity;
+  let max = -Infinity;
+  for (let i = 0; i < values.length; i += 1) {
+    const v = values[i];
+    if (!Number.isFinite(v)) continue;
+    if (v < min) min = v;
+    if (v > max) max = v;
+  }
+  return min <= max ? { min, max } : { min: fallbackMin, max: fallbackMax };
+}
+
+function buildDownsampledNumberPolyline(values, xAt, yAt, plotWidth) {
+  const count = values.length;
+  if (!count) return "";
+  const bucketCount = Math.max(200, Math.min(720, Math.round(plotWidth)));
+  if (count <= bucketCount * 2) {
+    const pts = new Array(count);
+    for (let i = 0; i < count; i += 1) {
+      pts[i] = `${xAt(i, count).toFixed(2)},${yAt(values[i]).toFixed(2)}`;
+    }
+    return pts.join(" ");
+  }
+  const pts = [`${xAt(0, count).toFixed(2)},${yAt(values[0]).toFixed(2)}`];
+  let lastIdx = 0;
+  const innerCount = count - 2;
+  const step = innerCount / bucketCount;
+  for (let b = 0; b < bucketCount; b += 1) {
+    const start = 1 + Math.floor(b * step);
+    const end = b === bucketCount - 1 ? count - 1 : Math.min(count - 1, 1 + Math.floor((b + 1) * step));
+    if (start >= end) continue;
+    let minIdx = start;
+    let maxIdx = start;
+    let minVal = values[start];
+    let maxVal = minVal;
+    for (let i = start + 1; i < end; i += 1) {
+      const v = values[i];
+      if (v < minVal) {
+        minVal = v;
+        minIdx = i;
+      }
+      if (v > maxVal) {
+        maxVal = v;
+        maxIdx = i;
+      }
+    }
+    const first = minIdx <= maxIdx ? minIdx : maxIdx;
+    const second = minIdx <= maxIdx ? maxIdx : minIdx;
+    if (first > lastIdx) {
+      pts.push(`${xAt(first, count).toFixed(2)},${yAt(values[first]).toFixed(2)}`);
+      lastIdx = first;
+    }
+    if (second > lastIdx) {
+      pts.push(`${xAt(second, count).toFixed(2)},${yAt(values[second]).toFixed(2)}`);
+      lastIdx = second;
+    }
+  }
+  if (lastIdx < count - 1) {
+    pts.push(`${xAt(count - 1, count).toFixed(2)},${yAt(values[count - 1]).toFixed(2)}`);
+  }
+  return pts.join(" ");
+}
+
 function renderTimeSeriesImportChart(rows) {
   const svg = document.getElementById("timeSeriesImportChart");
   if (!svg) return;
@@ -2120,8 +2189,7 @@ function renderTimeSeriesImportChart(rows) {
   const scalesByKey = new Map();
   const yForSeries = (key) => {
     const values = rows.map((row) => Number(row[key])).filter(Number.isFinite);
-    const rawMin = values.length ? Math.min(...values) : 0;
-    const rawMax = values.length ? Math.max(...values) : 1;
+    const { min: rawMin, max: rawMax } = arrayMinMax(values, 0, 1);
     const min = rawMin === rawMax ? rawMin - 1 : rawMin;
     const max = rawMin === rawMax ? rawMax + 1 : rawMax;
     const span = max - min || 1;
@@ -2159,7 +2227,7 @@ function renderTimeSeriesImportChart(rows) {
   const paths = visibleSpecs
     .map(([key, title, color, unit]) => {
       const scale = yForSeries(key);
-      const d = rows.map((row, index) => `${index === 0 ? "M" : "L"}${x(index).toFixed(1)},${scale.y(row[key]).toFixed(1)}`).join(" ");
+      const d = buildDownsampledChartPath(rows, key, x, (val) => scale.y(val), plotWidth);
       return `<path d="${d}" fill="none" stroke="${color}" stroke-width="1.7" vector-effect="non-scaling-stroke"><title>${escapeHtml(title)} ${escapeHtml(formatNumber(scale.rawMin))}-${escapeHtml(formatNumber(scale.rawMax))}${escapeHtml(unit)}</title></path>`;
     })
     .join("");
@@ -2849,17 +2917,14 @@ function renderLoadGeneratorPreview(originalRows, generatedRows) {
     return;
   }
   const padding = { left: 56, right: 18, top: 24, bottom: 30 };
-  const min = Math.min(...allValues);
-  const max = Math.max(...allValues);
+  const { min, max } = arrayMinMax(allValues, 0, 1);
   const span = max - min || 1;
   const plotWidth = width - padding.left - padding.right;
   const plotHeight = height - padding.top - padding.bottom;
   const editable = generated.length > 0;
-  const linePoints = (values) => values.map((value, index) => {
-    const x = padding.left + (index / Math.max(1, values.length - 1)) * plotWidth;
-    const y = padding.top + (1 - (value - min) / span) * plotHeight;
-    return `${x.toFixed(2)},${y.toFixed(2)}`;
-  }).join(" ");
+  const xAt = (index, total) => padding.left + (index / Math.max(1, total - 1)) * plotWidth;
+  const yAt = (value) => padding.top + (1 - (value - min) / span) * plotHeight;
+  const linePoints = (values) => buildDownsampledNumberPolyline(values, xAt, yAt, plotWidth);
   const preview = generated.length ? generated : original;
   const avg = preview.reduce((sum, value) => sum + value, 0) / preview.length;
   const yTicksHtml = [0, 0.25, 0.5, 0.75, 1]
@@ -2916,6 +2981,11 @@ function onLoadPreviewValueDragMove(event) {
 function endLoadPreviewValueDrag(event) {
   if (!state.loadPreviewDrag) return;
   if (event?.pointerId !== undefined && state.loadPreviewDrag.pointerId !== undefined && event.pointerId !== state.loadPreviewDrag.pointerId) return;
+  if (state.loadPreviewDrag.rafId) {
+    window.cancelAnimationFrame(state.loadPreviewDrag.rafId);
+    state.loadPreviewDrag.rafId = 0;
+    renderLoadGeneratorPreview(state.originalLoadCurve, state.pendingLoadCurve);
+  }
   const loadGeneratorPreview = document.getElementById("loadGeneratorPreview");
   if (loadGeneratorPreview) {
     loadGeneratorPreview.classList.remove("editing");
@@ -2943,8 +3013,15 @@ function applyLoadPreviewValueEdit(event) {
   if (state.loadPreviewDrag) {
     state.loadPreviewDrag.edited = true;
     state.loadPreviewDrag.lastPoint = point;
+    if (!state.loadPreviewDrag.rafId) {
+      state.loadPreviewDrag.rafId = window.requestAnimationFrame(() => {
+        if (state.loadPreviewDrag) state.loadPreviewDrag.rafId = 0;
+        renderLoadGeneratorPreview(state.originalLoadCurve, state.pendingLoadCurve);
+      });
+    }
+  } else {
+    renderLoadGeneratorPreview(state.originalLoadCurve, state.pendingLoadCurve);
   }
-  renderLoadGeneratorPreview(state.originalLoadCurve, state.pendingLoadCurve);
   setLoadGeneratorHint(spec.adjustedMessage, "ok");
   return true;
 }
@@ -3561,8 +3638,7 @@ function renderWeatherPreviewChart(rows) {
   const scalesByKey = new Map();
   const yScale = (key) => {
     const values = rows.map((row) => Number(row[key])).filter(Number.isFinite);
-    const rawMin = values.length ? Math.min(...values) : 0;
-    const rawMax = values.length ? Math.max(...values) : 1;
+    const { min: rawMin, max: rawMax } = arrayMinMax(values, 0, 1);
     const min = rawMin === rawMax ? rawMin - 1 : rawMin;
     const max = rawMin === rawMax ? rawMax + 1 : rawMax;
     const span = max - min || 1;
@@ -3596,7 +3672,7 @@ function renderWeatherPreviewChart(rows) {
   const paths = visibleSpecs
     .map(([key, title, color, unit]) => {
       const scale = yScale(key);
-      const d = rows.map((row, index) => `${index === 0 ? "M" : "L"}${x(index).toFixed(1)},${scale.y(row[key]).toFixed(1)}`).join(" ");
+      const d = buildDownsampledChartPath(rows, key, x, (val) => scale.y(val), plotWidth);
       return `<path d="${d}" fill="none" stroke="${color}" stroke-width="1.8" vector-effect="non-scaling-stroke"><title>${escapeHtml(title)} ${escapeHtml(formatNumber(scale.rawMin))}-${escapeHtml(formatNumber(scale.rawMax))}${escapeHtml(unit)}</title></path>`;
     })
     .join("");
