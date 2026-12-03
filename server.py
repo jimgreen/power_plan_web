@@ -90,6 +90,7 @@ import calculation_precheck
 import estimate
 import file_cache
 import file_ops
+import mcp_service
 import milp_solver
 import plan_optimizer
 import planning_store
@@ -10576,6 +10577,8 @@ def handle_admin_system_status(current_user: dict | None = None) -> tuple[int, d
                 "total_cached_entries": total_cached,
                 "default_interface": caps.get("default_interface", ""),
                 "cvxpy_version": (caps.get("interfaces") or {}).get("cvxpy", {}).get("version", ""),
+                "mcp_endpoints": ["/mcp", "/api/mcp"],
+                "mcp_tool_count": mcp_service.get_embedded_mcp_server(sys.modules[__name__]).tool_count(),
             },
             "solvers": solver_rows,
             "caches": cache_rows,
@@ -10946,6 +10949,51 @@ def resolve_static_path(request_path: str) -> Path:
     return candidate
 
 
+MCP_HTTP_PATHS = frozenset({"/mcp", "/api/mcp"})
+
+
+def _mcp_authenticated_user_from_headers(headers) -> dict | None:
+    """MCP Streamable HTTP 鉴权：支持可选 POWER_PLAN_MCP_TOKEN Bearer 令牌，或复用 Web 会话/本地免登录。"""
+    configured_token = str(os.environ.get("POWER_PLAN_MCP_TOKEN") or "").strip()
+    auth_header = str((headers.get("Authorization") if headers else "") or "").strip()
+    if auth_header.lower().startswith("bearer "):
+        supplied = auth_header[7:].strip()
+        if configured_token and supplied and hmac.compare_digest(supplied, configured_token):
+            return {"id": 0, "username": "mcp", "role": "admin"}
+        return None
+    cookie_token = _session_token_from_cookie(headers.get("Cookie") if headers else None)
+    return _authenticated_user(cookie_token)
+
+
+def handle_mcp_http_request(
+    method: str,
+    body: bytes = b"",
+    headers=None,
+    current_user: dict | None = None,
+) -> tuple[int, dict[str, str], bytes]:
+    """处理 /mcp 与 /api/mcp 的 Streamable HTTP 请求（支持 GET / POST / DELETE / OPTIONS）。"""
+    mcp_srv = mcp_service.get_embedded_mcp_server(sys.modules[__name__])
+    upper = method.upper()
+    if upper == "OPTIONS":
+        return (
+            int(HTTPStatus.NO_CONTENT),
+            {
+                "Allow": "GET, POST, DELETE, OPTIONS",
+                "Cache-Control": "no-store",
+            },
+            b"",
+        )
+    if not current_user:
+        return _unauthorized_response()
+    if upper == "GET":
+        return mcp_srv.handle_http_get(headers=headers)
+    if upper == "POST":
+        return mcp_srv.handle_http_post(body, headers=headers, current_user=current_user)
+    if upper == "DELETE":
+        return mcp_srv.handle_http_delete(headers=headers)
+    return _json_response({"error": "method_not_allowed", "message": f"不支持的方法: {upper}"}, HTTPStatus.METHOD_NOT_ALLOWED)
+
+
 MAX_JSON_REQUEST_BODY_BYTES = 16 * 1024 * 1024
 MAX_UPLOAD_REQUEST_BODY_BYTES = 80 * 1024 * 1024
 
@@ -11020,6 +11068,13 @@ class PowerPlanHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
+        if parsed.path in MCP_HTTP_PATHS:
+            current_user = _mcp_authenticated_user_from_headers(self.headers)
+            status, headers, body = safe_api_call(
+                lambda: handle_mcp_http_request("GET", b"", headers=self.headers, current_user=current_user)
+            )
+            self._send(status, headers, body)
+            return
         if parsed.path.startswith("/api/"):
             token = _session_token_from_cookie(self.headers.get("Cookie"))
             current_user = _authenticated_user(token)
@@ -11105,6 +11160,21 @@ class PowerPlanHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
+        if parsed.path in MCP_HTTP_PATHS:
+            current_user = _mcp_authenticated_user_from_headers(self.headers)
+            if not current_user:
+                self.close_connection = True
+                status, headers, response_body = _unauthorized_response()
+                self._send(status, headers, response_body)
+                return
+            body = self._read_request_body(MAX_JSON_REQUEST_BODY_BYTES)
+            if body is None:
+                return
+            status, headers, response_body = safe_api_call(
+                lambda: handle_mcp_http_request("POST", body, headers=self.headers, current_user=current_user)
+            )
+            self._send(status, headers, response_body)
+            return
         if not parsed.path.startswith("/api/"):
             self.close_connection = True
             self._send_text(HTTPStatus.NOT_FOUND, "Not Found")
@@ -11125,6 +11195,12 @@ class PowerPlanHandler(BaseHTTPRequestHandler):
             return
         if parsed.path.startswith("/api/users"):
             status, headers, response_body = safe_api_call(lambda: handle_users_api_path(parsed.path, "POST", body, current_user))
+            self._send(status, headers, response_body)
+            return
+        if parsed.path == "/api/planning/apply-weather-scenario":
+            status, headers, response_body = safe_api_call(
+                lambda: handle_control_path(parsed.path, body, current_user=current_user)
+            )
             self._send(status, headers, response_body)
             return
         if parsed.path.startswith("/api/planning/"):
@@ -11185,6 +11261,13 @@ class PowerPlanHandler(BaseHTTPRequestHandler):
 
     def do_DELETE(self) -> None:
         parsed = urlparse(self.path)
+        if parsed.path in MCP_HTTP_PATHS:
+            current_user = _mcp_authenticated_user_from_headers(self.headers)
+            status, headers, response_body = safe_api_call(
+                lambda: handle_mcp_http_request("DELETE", b"", headers=self.headers, current_user=current_user)
+            )
+            self._send(status, headers, response_body)
+            return
         token = _session_token_from_cookie(self.headers.get("Cookie"))
         current_user = _authenticated_user(token)
         if parsed.path.startswith("/api/users"):
@@ -11199,6 +11282,14 @@ class PowerPlanHandler(BaseHTTPRequestHandler):
             status, headers, response_body = safe_api_call(
                 lambda: handle_planning_api_path(parsed.path, "DELETE", b"", current_user=current_user)
             )
+            self._send(status, headers, response_body)
+            return
+        self._send_text(HTTPStatus.NOT_FOUND, "Not Found")
+
+    def do_OPTIONS(self) -> None:
+        parsed = urlparse(self.path)
+        if parsed.path in MCP_HTTP_PATHS:
+            status, headers, response_body = handle_mcp_http_request("OPTIONS", b"", headers=self.headers)
             self._send(status, headers, response_body)
             return
         self._send_text(HTTPStatus.NOT_FOUND, "Not Found")

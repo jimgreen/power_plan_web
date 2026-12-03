@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+"""Power Plan 独立 MCP 服务入口。
+
+支持两种运行方式：
+1. Streamable HTTP（推荐，默认）：暴露 POST /mcp 与 POST /api/mcp（同时支持 GET/DELETE/OPTIONS）。
+   注：主 Web 服务 server.py（默认 8866 端口）已原生内置 /mcp 与 /api/mcp 端点；
+   如需独立端口运行或通过代理模式连接远端 Web，可运行本脚本。
+2. stdio：标准输入/输出 JSON-RPC 2.0 传输（兼容仅支持 stdio 的桌面 AI 客户端）。
+
+示例：
+    python mcp_server.py --transport streamable-http --host 127.0.0.1 --port 8867
+    python mcp_server.py --transport stdio --mode auto --api-url http://127.0.0.1:8866
+"""
+
+from __future__ import annotations
+
+import argparse
+import hmac
+import json
+import os
+import sys
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlparse
+
+WEB_ROOT = Path(__file__).resolve().parent
+if str(WEB_ROOT) not in sys.path:
+    sys.path.insert(0, str(WEB_ROOT))
+
+import mcp_service  # noqa: E402
+
+MCP_HTTP_PATHS = frozenset({"/mcp", "/api/mcp"})
+MAX_MCP_BODY_BYTES = 16 * 1024 * 1024
+
+
+def build_mcp_server(
+    *,
+    mode: str = "auto",
+    api_url: str = "http://127.0.0.1:8866",
+    username: str = "",
+    password: str = "",
+    bearer_token: str = "",
+) -> tuple[mcp_service.PowerPlanMcpServer, str]:
+    """依据 mode 构建 MCP 服务实例并返回实际选用的后端模式（http / direct）。"""
+    clean_mode = (mode or "auto").strip().lower()
+    if clean_mode not in {"auto", "http", "direct"}:
+        raise ValueError(f"不支持的运行模式: {mode}，可选 auto / http / direct")
+
+    if clean_mode in {"auto", "http"}:
+        http_adapter = mcp_service.HttpServerAdapter(
+            api_url,
+            username=username,
+            password=password,
+            bearer_token=bearer_token,
+        )
+        if clean_mode == "http" or http_adapter.is_healthy(timeout=1.5):
+            return mcp_service.PowerPlanMcpServer(http_adapter), "http"
+
+    # 离线或显式指定 direct 模式时，进程内直连 server.py 业务引擎
+    os.environ.setdefault("POWER_PLAN_DISABLE_VENV_BOOTSTRAP", "1")
+    import server  # noqa: E402
+
+    return mcp_service.PowerPlanMcpServer(mcp_service.DirectServerAdapter(server)), "direct"
+
+
+def run_stdio(mcp_srv: mcp_service.PowerPlanMcpServer) -> None:
+    """运行标准 MCP stdio（每行一条 JSON-RPC 2.0 消息，绝不向 stdout 打印无关日志）。"""
+    session_id = ""
+    for raw_line in sys.stdin:
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError as exc:
+            err = mcp_service._jsonrpc_error(None, -32700, f"Parse error: {exc}")
+            sys.stdout.write(json.dumps(err, ensure_ascii=False) + "\n")
+            sys.stdout.flush()
+            continue
+
+        resp_payload, session_id, _proto = mcp_srv.handle_jsonrpc_message(
+            message,
+            current_user=mcp_service.DEFAULT_LOCAL_ADMIN,
+            session_id=session_id,
+        )
+        if resp_payload is not None:
+            sys.stdout.write(json.dumps(resp_payload, ensure_ascii=False) + "\n")
+            sys.stdout.flush()
+
+
+def run_streamable_http(
+    mcp_srv: mcp_service.PowerPlanMcpServer,
+    *,
+    host: str = "127.0.0.1",
+    port: int = 8867,
+    require_token: str = "",
+) -> None:
+    """独立启动 Streamable HTTP 服务，暴露 /mcp 与 /api/mcp。"""
+    expected_token = require_token.strip()
+
+    class StandaloneMcpHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        server_version = "PowerPlanMCP/1.0"
+
+        def _authorized(self) -> bool:
+            if not expected_token:
+                return True
+            auth = str(self.headers.get("Authorization") or "").strip()
+            if not auth.lower().startswith("bearer "):
+                return False
+            supplied = auth[7:].strip()
+            return bool(supplied) and hmac.compare_digest(supplied, expected_token)
+
+        def _send_reply(self, status: int, headers: dict[str, str], body: bytes) -> None:
+            self.send_response(int(status))
+            for k, v in headers.items():
+                self.send_header(k, v)
+            if int(status) not in (int(HTTPStatus.NO_CONTENT), int(HTTPStatus.NOT_MODIFIED)):
+                self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if body and int(status) not in (int(HTTPStatus.NO_CONTENT), int(HTTPStatus.NOT_MODIFIED)):
+                self.wfile.write(body)
+
+        def _send_unauthorized(self) -> None:
+            payload = json.dumps({"error": "unauthorized", "message": "缺少或无效的 Bearer 令牌"}, ensure_ascii=False).encode("utf-8")
+            self._send_reply(int(HTTPStatus.UNAUTHORIZED), {"Content-Type": "application/json; charset=utf-8"}, payload)
+
+        def do_OPTIONS(self) -> None:
+            if urlparse(self.path).path in MCP_HTTP_PATHS:
+                self._send_reply(int(HTTPStatus.NO_CONTENT), {"Allow": "GET, POST, DELETE, OPTIONS"}, b"")
+                return
+            self._send_reply(int(HTTPStatus.NOT_FOUND), {"Content-Type": "text/plain; charset=utf-8"}, b"Not Found")
+
+        def do_GET(self) -> None:
+            if urlparse(self.path).path not in MCP_HTTP_PATHS:
+                self._send_reply(int(HTTPStatus.NOT_FOUND), {"Content-Type": "text/plain; charset=utf-8"}, b"Not Found")
+                return
+            if not self._authorized():
+                self._send_unauthorized()
+                return
+            status, headers, body = mcp_srv.handle_http_get(headers=self.headers)
+            self._send_reply(status, headers, body)
+
+        def do_DELETE(self) -> None:
+            if urlparse(self.path).path not in MCP_HTTP_PATHS:
+                self._send_reply(int(HTTPStatus.NOT_FOUND), {"Content-Type": "text/plain; charset=utf-8"}, b"Not Found")
+                return
+            if not self._authorized():
+                self._send_unauthorized()
+                return
+            status, headers, body = mcp_srv.handle_http_delete(headers=self.headers)
+            self._send_reply(status, headers, body)
+
+        def do_POST(self) -> None:
+            if urlparse(self.path).path not in MCP_HTTP_PATHS:
+                self.close_connection = True
+                self._send_reply(int(HTTPStatus.NOT_FOUND), {"Content-Type": "text/plain; charset=utf-8"}, b"Not Found")
+                return
+            if not self._authorized():
+                self.close_connection = True
+                self._send_unauthorized()
+                return
+            try:
+                length = int(str(self.headers.get("Content-Length") or "0").strip())
+            except ValueError:
+                length = -1
+            if length < 0 or length > MAX_MCP_BODY_BYTES:
+                self.close_connection = True
+                err = json.dumps({"error": "bad_request", "message": "非法的 Content-Length 或请求体过大"}, ensure_ascii=False).encode("utf-8")
+                self._send_reply(int(HTTPStatus.BAD_REQUEST if length < 0 else HTTPStatus.REQUEST_ENTITY_TOO_LARGE), {"Content-Type": "application/json; charset=utf-8"}, err)
+                return
+            body = self.rfile.read(length) if length else b""
+            status, headers, resp_body = mcp_srv.handle_http_post(
+                body,
+                headers=self.headers,
+                current_user=mcp_service.DEFAULT_LOCAL_ADMIN,
+            )
+            self._send_reply(status, headers, resp_body)
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    httpd = ThreadingHTTPServer((host, port), StandaloneMcpHandler)
+    sys.stderr.write(
+        f"[PowerPlan MCP] Streamable HTTP listening on http://{host}:{port}/mcp (alias /api/mcp), "
+        f"tools={mcp_srv.tool_count()}\n"
+    )
+    sys.stderr.flush()
+    httpd.serve_forever()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Power Plan MCP Server (Streamable HTTP / stdio)")
+    parser.add_argument(
+        "--transport",
+        choices=("streamable-http", "stdio"),
+        default=os.environ.get("POWER_PLAN_MCP_TRANSPORT", "streamable-http"),
+        help="传输协议（默认 streamable-http，也支持 stdio）",
+    )
+    parser.add_argument("--host", default=os.environ.get("POWER_PLAN_MCP_HOST", "127.0.0.1"))
+    parser.add_argument("--port", type=int, default=int(os.environ.get("POWER_PLAN_MCP_PORT", "8867")))
+    parser.add_argument(
+        "--mode",
+        choices=("auto", "http", "direct"),
+        default=os.environ.get("POWER_PLAN_MCP_MODE", "auto"),
+        help="后端联动模式：auto（优先连运行中的 Web 服务，离线回退进程内）| http | direct",
+    )
+    parser.add_argument("--api-url", default=os.environ.get("POWER_PLAN_API_URL", "http://127.0.0.1:8866"))
+    parser.add_argument("--username", default=os.environ.get("POWER_PLAN_USERNAME", ""))
+    parser.add_argument("--password", default=os.environ.get("POWER_PLAN_PASSWORD", ""))
+    parser.add_argument("--token", default=os.environ.get("POWER_PLAN_MCP_TOKEN", ""))
+    args = parser.parse_args()
+
+    mcp_srv, actual_mode = build_mcp_server(
+        mode=args.mode,
+        api_url=args.api_url,
+        username=args.username,
+        password=args.password,
+        bearer_token=args.token,
+    )
+    if args.transport == "stdio":
+        sys.stderr.write(f"[PowerPlan MCP] stdio ready (backend={actual_mode}, tools={mcp_srv.tool_count()})\n")
+        sys.stderr.flush()
+        run_stdio(mcp_srv)
+    else:
+        run_streamable_http(mcp_srv, host=args.host, port=args.port, require_token=args.token)
+
+
+if __name__ == "__main__":
+    main()
