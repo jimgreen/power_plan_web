@@ -601,6 +601,8 @@ html[data-color-mode="light"] .manual-article {
 
 .manual-article table {
   width: 100%;
+  min-width: 0 !important;
+  max-width: 100%;
   border-collapse: collapse;
   font-size: 12.5px;
 }
@@ -628,19 +630,28 @@ html[data-color-mode="light"] .manual-article {
   background: var(--table-hover);
 }
 
-/* 截图容器 */
+/* 截图容器（强制锁定容器边界，确保所有截图绝不超宽溢出） */
 .manual-figure {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   margin: 14px 0 18px;
   padding: 10px;
   border-radius: 10px;
   border: 1px solid var(--border-strong);
   background: var(--bg-subtle);
+  overflow: hidden;
   break-inside: avoid;
   page-break-inside: avoid;
 }
 
 .manual-figure-frame {
   position: relative;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   border-radius: 6px;
   overflow: hidden;
   border: 1px solid var(--border-color);
@@ -651,7 +662,9 @@ html[data-color-mode="light"] .manual-article {
 .manual-figure img {
   display: block;
   width: 100%;
+  max-width: 100%;
   height: auto;
+  object-fit: contain;
   transition: transform 180ms ease;
 }
 
@@ -780,11 +793,21 @@ html[data-color-mode="light"] .manual-article {
   grid-template-columns: 28px minmax(0, 1fr);
   gap: 10px;
   align-items: start;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
   padding: 10px 12px;
   border-radius: 8px;
   background: var(--bg-surface);
   border: 1px solid var(--border-color);
+  overflow: hidden;
   break-inside: avoid;
+}
+
+.manual-step-body {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .manual-step-num {
@@ -927,7 +950,7 @@ html[data-color-mode="light"] .manual-article {
     size: A4 portrait;
     margin: 18mm 15mm 19mm 15mm;
     @top-left {
-      content: "考察站风-光-氢-储-柴联合规划系统 · 软件说明书 (v3.6)";
+      content: "考察站风-光-氢-储-柴联合规划系统 · 软件说明书 (v3.11)";
       font-family: "Microsoft YaHei", "PingFang SC", sans-serif;
       font-size: 8.5pt;
       color: #64748b;
@@ -1086,13 +1109,28 @@ html[data-color-mode="light"] .manual-article {
   .manual-flow-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
   }
+  .manual-figure {
+    width: 100% !important;
+    max-width: 100% !important;
+    overflow: hidden !important;
+  }
+  .manual-figure-frame {
+    width: 100% !important;
+    max-width: 100% !important;
+    overflow: hidden !important;
+  }
   .manual-figure img {
-    max-height: 102mm;
-    width: auto;
-    max-width: 100%;
+    max-height: 98mm;
+    width: 100%;
+    max-width: 100% !important;
+    height: auto;
+    object-fit: contain;
     margin: 0 auto;
   }
   .manual-step-body .manual-figure.manual-step-figure img {
-    max-height: 86mm;
+    max-height: 82mm;
+    width: auto;
+    max-width: 100% !important;
+    object-fit: contain;
   }
 }

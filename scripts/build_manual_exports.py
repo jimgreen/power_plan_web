@@ -237,16 +237,44 @@ th, td { padding: 6px 9px; text-align: left; vertical-align: middle; border-bott
 thead th { background: var(--subtle); font-weight: 700; color: var(--ink); }
 tbody tr:last-child td { border-bottom: 0; }
 .manual-figure {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   margin: 12px 0 16px;
   padding: 8px;
   border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--surface);
+  overflow: hidden;
   break-inside: avoid;
   page-break-inside: avoid;
 }
-.manual-figure-frame { border-radius: 5px; overflow: hidden; border: 1px solid var(--border-soft); }
-.manual-figure img { display: block; width: 100%; height: auto; }
+.manual-figure-frame {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  border-radius: 5px;
+  overflow: hidden;
+  border: 1px solid var(--border-soft);
+}
+.manual-figure img {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  object-fit: contain;
+}
+.manual-fig-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  width: 100%;
+  max-width: 100%;
+  margin: 10px 0 14px;
+}
+.manual-fig-grid .manual-figure { margin: 0; }
 .manual-figure-zoom { display: none !important; }
 .manual-figure figcaption { margin-top: 6px; font-size: 11.5px; color: var(--muted); }
 .manual-fig-tag { font-family: var(--mono); font-weight: 700; color: var(--accent); margin-right: 4px; }
@@ -288,12 +316,21 @@ tbody tr:last-child td { border-bottom: 0; }
   grid-template-columns: 24px minmax(0, 1fr);
   gap: 9px;
   align-items: start;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
   padding: 8px 10px;
   border-radius: 6px;
   background: #f8fafc;
   border: 1px solid var(--border-soft);
+  overflow: hidden;
   break-inside: avoid;
   page-break-inside: avoid;
+}
+.manual-step-body {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 .manual-step-num {
   width: 22px;
@@ -372,7 +409,7 @@ tbody tr:last-child td { border-bottom: 0; }
     size: A4 portrait;
     margin: 18mm 15mm 19mm 15mm;
     @top-left {
-      content: "考察站风-光-氢-储-柴联合规划系统 · 软件说明书 (v3.10)";
+      content: "考察站风-光-氢-储-柴联合规划系统 · 软件说明书 (v3.11)";
       font-family: "Microsoft YaHei", "PingFang SC", sans-serif;
       font-size: 8.5pt;
       color: #64748b;
@@ -428,8 +465,11 @@ tbody tr:last-child td { border-bottom: 0; }
   .manual-hero h1 { font-size: 22pt; margin-bottom: 12pt; }
   .manual-hero-lead { font-size: 11pt; margin-bottom: 16pt; }
   .manual-cover-meta { margin-top: auto; padding-top: 14pt; gap: 10pt; }
-  .manual-figure img { max-height: 102mm; width: auto; max-width: 100%; margin: 0 auto; }
-  .manual-step-body .manual-figure.manual-step-figure img { max-height: 86mm; }
+  .manual-figure { width: 100% !important; max-width: 100% !important; overflow: hidden !important; }
+  .manual-figure-frame { width: 100% !important; max-width: 100% !important; overflow: hidden !important; }
+  .manual-figure img { max-height: 98mm; width: 100%; max-width: 100% !important; height: auto; object-fit: contain; margin: 0 auto; }
+  .manual-step-body .manual-figure.manual-step-figure img { max-height: 82mm; width: auto; max-width: 100% !important; object-fit: contain; }
+  .manual-fig-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
 }
 """
 
