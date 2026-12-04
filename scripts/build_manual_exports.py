@@ -372,7 +372,7 @@ tbody tr:last-child td { border-bottom: 0; }
     size: A4 portrait;
     margin: 18mm 15mm 19mm 15mm;
     @top-left {
-      content: "考察站风-光-氢-储-柴联合规划系统 · 软件说明书 (v3.9)";
+      content: "考察站风-光-氢-储-柴联合规划系统 · 软件说明书 (v3.10)";
       font-family: "Microsoft YaHei", "PingFang SC", sans-serif;
       font-size: 8.5pt;
       color: #64748b;

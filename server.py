@@ -10972,7 +10972,7 @@ def handle_ai_api_path(
     body: bytes = b"",
     current_user: dict | None = None,
 ) -> tuple[int, dict[str, str], bytes]:
-    """处理 /api/ai/* 非流式 REST 接口（配置、测连通、会话管理、本地只读快捷工具）。"""
+    """处理 /api/ai/* 非流式 REST 接口（配置、测连通、会话/指令历史管理、Steer 实时插队、本地只读快捷工具）。"""
     if not current_user:
         return _unauthorized_response()
     harness = ai_harness.get_embedded_ai_harness(sys.modules[__name__])
@@ -10983,6 +10983,8 @@ def handle_ai_api_path(
                 cfg = harness.config_store.get_public_config()
                 cfg["can_edit_config"] = user_has_admin_scope(current_user)
                 cfg["tool_count"] = mcp_service.get_embedded_mcp_server(sys.modules[__name__]).tool_count()
+                cfg["username"] = username
+                cfg["concurrency"] = harness.get_concurrency_status(username)
                 return _json_response({"ok": True, "config": cfg})
             if method == "PUT":
                 if not user_has_admin_scope(current_user):
@@ -10991,6 +10993,8 @@ def handle_ai_api_path(
                 updated = harness.config_store.update_config(payload)
                 updated["can_edit_config"] = True
                 updated["tool_count"] = mcp_service.get_embedded_mcp_server(sys.modules[__name__]).tool_count()
+                updated["username"] = username
+                updated["concurrency"] = harness.get_concurrency_status(username)
                 return _json_response({"ok": True, "config": updated, "message": "AI 助手配置已保存"})
 
         if path == "/api/ai/test" and method == "POST":
@@ -11007,10 +11011,70 @@ def handle_ai_api_path(
             payload = _read_json_body(body)
             tool_name = str(payload.get("name") or "").strip()
             tool_args = payload.get("arguments") if isinstance(payload.get("arguments"), dict) else {}
+            page_ctx = payload.get("page_context") if isinstance(payload.get("page_context"), dict) else {}
+            prompt_label = str(payload.get("prompt") or "").strip()
             if not tool_name:
                 raise ValueError("必须指定要执行的只读快捷工具名")
-            result = harness.run_quick_tool(tool_name=tool_name, arguments=tool_args, current_user=current_user)
-            return _json_response({"ok": True, "result": result})
+            result = harness.run_quick_tool(
+                tool_name=tool_name,
+                arguments=tool_args,
+                current_user=current_user,
+                page_context=page_ctx,
+                prompt_label=prompt_label,
+            )
+            return _json_response({"ok": True, "result": result, "command": result.get("command")})
+
+        if path == "/api/ai/steer" and method == "POST":
+            payload = _read_json_body(body)
+            cmd_id = str(payload.get("command_id") or "").strip()
+            text = str(payload.get("text") or "").strip()
+            res = harness.inject_steer(command_id=cmd_id, text=text, username=username)
+            return _json_response(res)
+
+        if path == "/api/ai/commands" and method == "GET":
+            commands = harness.session_store.list_commands(username)
+            return _json_response(
+                {
+                    "ok": True,
+                    "username": username,
+                    "commands": commands,
+                    "concurrency": harness.get_concurrency_status(username),
+                }
+            )
+
+        if path == "/api/ai/commands/delete-batch" and method == "POST":
+            payload = _read_json_body(body)
+            running_ids = harness.running_command_ids_for_user(username)
+            if bool(payload.get("clear_all", False)):
+                summary = harness.session_store.clear_commands(username, exclude_ids=running_ids)
+                return _json_response({"ok": True, **summary})
+            raw_ids = payload.get("ids")
+            if not isinstance(raw_ids, list):
+                raise ValueError("批量删除需要提供 ids 数组或 clear_all=true")
+            summary = harness.session_store.delete_commands_batch(
+                [str(x) for x in raw_ids],
+                username,
+                exclude_ids=running_ids,
+            )
+            return _json_response({"ok": True, **summary})
+
+        if path.startswith("/api/ai/commands/"):
+            cid = unquote(path[len("/api/ai/commands/") :]).strip()
+            if not cid:
+                raise ValueError("缺少指令 ID")
+            if method == "GET":
+                cmd = harness.session_store.get_command(cid, username)
+                if not cmd:
+                    return _json_response({"error": "not_found", "message": "指令记录不存在"}, HTTPStatus.NOT_FOUND)
+                return _json_response({"ok": True, "command": cmd})
+            if method == "DELETE":
+                if harness.is_command_running(cid, username):
+                    return _json_response(
+                        {"error": "conflict", "message": "该指令正在执行中，请先中止后再删除"},
+                        HTTPStatus.CONFLICT,
+                    )
+                deleted = harness.session_store.delete_command(cid, username)
+                return _json_response({"ok": True, "deleted": deleted})
 
         if path == "/api/ai/sessions" and method == "GET":
             sessions = harness.session_store.list_sessions(username)
@@ -11030,6 +11094,8 @@ def handle_ai_api_path(
                 return _json_response({"ok": True, "deleted": deleted})
 
         return _json_response({"error": "not_found", "path": path}, HTTPStatus.NOT_FOUND)
+    except PermissionError as exc:
+        return _json_response({"error": "forbidden", "message": str(exc)}, HTTPStatus.FORBIDDEN)
     except ValueError as exc:
         return _json_response({"error": "bad_request", "message": str(exc)}, HTTPStatus.BAD_REQUEST)
     except RuntimeError as exc:
@@ -11156,6 +11222,7 @@ class PowerPlanHandler(BaseHTTPRequestHandler):
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
 
+        events = None
         try:
             if path == "/api/ai/chat/stream":
                 events = harness.stream_chat(
@@ -11187,6 +11254,12 @@ class PowerPlanHandler(BaseHTTPRequestHandler):
                 self.wfile.flush()
             except Exception:
                 pass
+        finally:
+            if events is not None and hasattr(events, "close"):
+                try:
+                    events.close()
+                except Exception:
+                    pass
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
@@ -11467,8 +11540,16 @@ class PowerPlanHandler(BaseHTTPRequestHandler):
             self.close_connection = True
 
 
+class PowerPlanThreadingHTTPServer(ThreadingHTTPServer):
+    """高并发多线程 HTTP 服务：扩容连接队列，支持 50+ 用户同时独立进行 AI SSE 流式交互。"""
+
+    daemon_threads = True
+    allow_reuse_address = True
+    request_queue_size = 256
+
+
 def run(host: str = "127.0.0.1", port: int = 8866) -> None:
-    server = ThreadingHTTPServer((host, port), PowerPlanHandler)
+    server = PowerPlanThreadingHTTPServer((host, port), PowerPlanHandler)
     server.serve_forever()
 
 
