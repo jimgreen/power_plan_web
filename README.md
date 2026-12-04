@@ -59,11 +59,13 @@ power_plan_web/
 
 ## 环境准备
 
-推荐使用项目上一级的虚拟环境：
+- **Python 版本要求**：**Python 3.11+**（已在 `pyproject.toml` 与 `.python-version` 锁定基线为 `3.11`，推荐优先使用 Python 3.11 以获得与 MOSEK / Gurobi / CPLEX / SciPy / CVXPY 最佳兼容性）。
+
+推荐使用项目上一级或项目内 `.venv` 的 Python 3.11 虚拟环境：
 
 ```bash
 cd /home/yzk/cap_plan
-python3 -m venv venv
+python3.11 -m venv venv
 ./venv/bin/pip install -r power_plan_web/requirements.txt
 ```
 

@@ -11,3 +11,6 @@ vendor/
 planning_schemes/
 *.sqlite
 *.sqlite3
+.venv/
+venv/
+.ai_assistant_config.json

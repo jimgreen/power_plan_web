@@ -2375,6 +2375,7 @@
     let activeIdx = 0;
 
     const STATIC_COMMANDS = [
+      { group: "AI", label: "打开 AI 规划助手（DeepSeek + Harness）", sub: "Ctrl+J", run: () => window.PowerPlanAI?.open?.() },
       { group: "导航", label: "联合规划总览大屏", sub: "scada.html", run: () => { window.location.href = "scada.html"; } },
       { group: "导航", label: "系统首页", sub: "index.html", run: () => { window.location.href = "index.html"; } },
       { group: "导航", label: "参数维护", sub: "planning.html", run: () => { window.location.href = "planning.html"; } },

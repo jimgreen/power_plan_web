@@ -85,6 +85,7 @@ from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
 from openpyxl.utils.exceptions import InvalidFileException
 
+import ai_harness
 import analytics_engine
 import calculation_precheck
 import estimate
@@ -10965,6 +10966,76 @@ def _mcp_authenticated_user_from_headers(headers) -> dict | None:
     return _authenticated_user(cookie_token)
 
 
+def handle_ai_api_path(
+    path: str,
+    method: str = "GET",
+    body: bytes = b"",
+    current_user: dict | None = None,
+) -> tuple[int, dict[str, str], bytes]:
+    """处理 /api/ai/* 非流式 REST 接口（配置、测连通、会话管理、本地只读快捷工具）。"""
+    if not current_user:
+        return _unauthorized_response()
+    harness = ai_harness.get_embedded_ai_harness(sys.modules[__name__])
+    username = current_username(current_user) or "local"
+    try:
+        if path == "/api/ai/config":
+            if method == "GET":
+                cfg = harness.config_store.get_public_config()
+                cfg["can_edit_config"] = user_has_admin_scope(current_user)
+                cfg["tool_count"] = mcp_service.get_embedded_mcp_server(sys.modules[__name__]).tool_count()
+                return _json_response({"ok": True, "config": cfg})
+            if method == "PUT":
+                if not user_has_admin_scope(current_user):
+                    return _json_response({"error": "forbidden", "message": "仅管理员可修改 DeepSeek 全局配置"}, HTTPStatus.FORBIDDEN)
+                payload = _read_json_body(body)
+                updated = harness.config_store.update_config(payload)
+                updated["can_edit_config"] = True
+                updated["tool_count"] = mcp_service.get_embedded_mcp_server(sys.modules[__name__]).tool_count()
+                return _json_response({"ok": True, "config": updated, "message": "AI 助手配置已保存"})
+
+        if path == "/api/ai/test" and method == "POST":
+            payload = _read_json_body(body)
+            eff = harness.config_store.get_effective_config()
+            raw_key = str(payload.get("api_key") or "").strip()
+            use_key = raw_key if (raw_key and "*" not in raw_key) else eff["api_key"]
+            use_url = str(payload.get("base_url") or eff["base_url"]).strip() or eff["base_url"]
+            use_model = str(payload.get("model") or eff["model"]).strip() or eff["model"]
+            res = harness.llm_client.test_connection(api_key=use_key, base_url=use_url, model=use_model)
+            return _json_response(res)
+
+        if path == "/api/ai/quick-tool" and method == "POST":
+            payload = _read_json_body(body)
+            tool_name = str(payload.get("name") or "").strip()
+            tool_args = payload.get("arguments") if isinstance(payload.get("arguments"), dict) else {}
+            if not tool_name:
+                raise ValueError("必须指定要执行的只读快捷工具名")
+            result = harness.run_quick_tool(tool_name=tool_name, arguments=tool_args, current_user=current_user)
+            return _json_response({"ok": True, "result": result})
+
+        if path == "/api/ai/sessions" and method == "GET":
+            sessions = harness.session_store.list_sessions(username)
+            return _json_response({"ok": True, "sessions": sessions})
+
+        if path.startswith("/api/ai/sessions/"):
+            sid = unquote(path[len("/api/ai/sessions/") :]).strip()
+            if not sid:
+                raise ValueError("缺少会话 ID")
+            if method == "GET":
+                sess = harness.session_store.get_session(sid, username)
+                if not sess:
+                    return _json_response({"error": "not_found", "message": "会话不存在"}, HTTPStatus.NOT_FOUND)
+                return _json_response({"ok": True, "session": sess})
+            if method == "DELETE":
+                deleted = harness.session_store.delete_session(sid, username)
+                return _json_response({"ok": True, "deleted": deleted})
+
+        return _json_response({"error": "not_found", "path": path}, HTTPStatus.NOT_FOUND)
+    except ValueError as exc:
+        return _json_response({"error": "bad_request", "message": str(exc)}, HTTPStatus.BAD_REQUEST)
+    except RuntimeError as exc:
+        return _json_response({"error": "upstream_error", "message": str(exc)}, HTTPStatus.BAD_GATEWAY)
+
+
 def handle_mcp_http_request(
     method: str,
     body: bytes = b"",
@@ -11066,6 +11137,57 @@ class PowerPlanHandler(BaseHTTPRequestHandler):
         finally:
             analytics_engine.EVENT_BROKER.unsubscribe(sub)
 
+    def _handle_ai_sse_stream(self, path: str, body: bytes, current_user: dict) -> None:
+        """以标准 SSE 流式推送 DeepSeek + Agent Harness 思考、正文、工具轨迹与审批卡片。"""
+        self.close_connection = True
+        try:
+            payload = json.loads(body.decode("utf-8") or "{}")
+            if not isinstance(payload, dict):
+                raise ValueError("请求体必须为 JSON 对象")
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+            self._send(*_json_response({"error": "bad_request", "message": f"请求体解析失败: {exc}"}, HTTPStatus.BAD_REQUEST))
+            return
+
+        harness = ai_harness.get_embedded_ai_harness(sys.modules[__name__])
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache, no-transform")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+
+        try:
+            if path == "/api/ai/chat/stream":
+                events = harness.stream_chat(
+                    message=str(payload.get("message") or ""),
+                    session_id=str(payload.get("session_id") or ""),
+                    page_context=payload.get("page_context") if isinstance(payload.get("page_context"), dict) else {},
+                    model_override=str(payload.get("model") or ""),
+                    current_user=current_user,
+                )
+            else:
+                events = harness.stream_resolve_approval(
+                    session_id=str(payload.get("session_id") or ""),
+                    approval_id=str(payload.get("approval_id") or ""),
+                    approve=bool(payload.get("approve", False)),
+                    page_context=payload.get("page_context") if isinstance(payload.get("page_context"), dict) else {},
+                    current_user=current_user,
+                )
+            for evt in events:
+                evt_type = str(evt.get("type") or "message")
+                data_str = json.dumps(evt, ensure_ascii=False, separators=(",", ":"))
+                self.wfile.write(f"event: {evt_type}\ndata: {data_str}\n\n".encode("utf-8"))
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
+        except Exception as exc:
+            try:
+                err_str = json.dumps({"type": "error", "message": f"AI 流式处理异常: {exc}"}, ensure_ascii=False)
+                self.wfile.write(f"event: error\ndata: {err_str}\n\n".encode("utf-8"))
+                self.wfile.flush()
+            except Exception:
+                pass
+
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         if parsed.path in MCP_HTTP_PATHS:
@@ -11092,6 +11214,12 @@ class PowerPlanHandler(BaseHTTPRequestHandler):
                 return
             if parsed.path == "/api/events":
                 self._handle_sse_events()
+                return
+            if parsed.path.startswith("/api/ai/"):
+                status, headers, body = safe_api_call(
+                    lambda: handle_ai_api_path(parsed.path, "GET", b"", current_user=current_user)
+                )
+                self._send(status, headers, body)
                 return
             status, headers, body = safe_api_call(lambda: handle_api_path(parsed.path, parsed.query, current_user=current_user))
             if (
@@ -11197,6 +11325,15 @@ class PowerPlanHandler(BaseHTTPRequestHandler):
             status, headers, response_body = safe_api_call(lambda: handle_users_api_path(parsed.path, "POST", body, current_user))
             self._send(status, headers, response_body)
             return
+        if parsed.path in {"/api/ai/chat/stream", "/api/ai/approve"}:
+            self._handle_ai_sse_stream(parsed.path, body, current_user)
+            return
+        if parsed.path.startswith("/api/ai/"):
+            status, headers, response_body = safe_api_call(
+                lambda: handle_ai_api_path(parsed.path, "POST", body, current_user=current_user)
+            )
+            self._send(status, headers, response_body)
+            return
         if parsed.path == "/api/planning/apply-weather-scenario":
             status, headers, response_body = safe_api_call(
                 lambda: handle_control_path(parsed.path, body, current_user=current_user)
@@ -11245,6 +11382,12 @@ class PowerPlanHandler(BaseHTTPRequestHandler):
             status, headers, response_body = safe_api_call(lambda: handle_users_api_path(parsed.path, "PUT", body, current_user))
             self._send(status, headers, response_body)
             return
+        if parsed.path.startswith("/api/ai/"):
+            status, headers, response_body = safe_api_call(
+                lambda: handle_ai_api_path(parsed.path, "PUT", body, current_user=current_user)
+            )
+            self._send(status, headers, response_body)
+            return
         if parsed.path.startswith("/api/planning/"):
             status, headers, response_body = safe_api_call(
                 lambda: handle_planning_api_path(parsed.path, "PUT", body, current_user=current_user)
@@ -11276,6 +11419,12 @@ class PowerPlanHandler(BaseHTTPRequestHandler):
             return
         if parsed.path.startswith("/api/") and not current_user:
             status, headers, response_body = _unauthorized_response()
+            self._send(status, headers, response_body)
+            return
+        if parsed.path.startswith("/api/ai/"):
+            status, headers, response_body = safe_api_call(
+                lambda: handle_ai_api_path(parsed.path, "DELETE", b"", current_user=current_user)
+            )
             self._send(status, headers, response_body)
             return
         if parsed.path.startswith("/api/planning/"):
