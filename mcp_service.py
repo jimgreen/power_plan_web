@@ -25,12 +25,13 @@ from collections import OrderedDict
 from copy import deepcopy
 from dataclasses import dataclass, field
 from http import HTTPStatus
+import http.client
 from http.cookiejar import CookieJar
 from pathlib import Path
 from typing import Any, Callable
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlparse
-from urllib.request import HTTPCookieProcessor, Request, build_opener
+from urllib.request import HTTPCookieProcessor, ProxyHandler, Request, build_opener
 
 MCP_SERVER_NAME = "power-plan-mcp"
 MCP_SERVER_VERSION = "1.0.0"
@@ -76,6 +77,39 @@ class DirectServerAdapter:
 
     def __init__(self, server_module: Any) -> None:
         self._server = server_module
+        self._ts_summary_cache: OrderedDict[tuple[str, int, int], dict[str, Any]] = OrderedDict()
+        self._ts_summary_lock = threading.Lock()
+
+    def get_time_series_summary_fast(self, scheme: str) -> dict[str, Any] | None:
+        """进程内零 JSON 序列化直通获取 8760h 时序摘要（按文件 mtime+size 缓存，免去 945KB JSON 往返）。"""
+        store = getattr(self._server, "PLANNING_STORE", None)
+        if store is None or not hasattr(store, "read_time_series"):
+            return None
+        try:
+            wb_path = store.workbook_path(scheme)
+            ts_path = wb_path.with_name("time_series.xlsx")
+            target = ts_path if ts_path.exists() else wb_path
+            st = target.stat()
+            cache_key = (str(target), int(st.st_mtime_ns), int(st.st_size))
+        except Exception:
+            return None
+        with self._ts_summary_lock:
+            cached = self._ts_summary_cache.get(cache_key)
+            if cached is not None:
+                self._ts_summary_cache.move_to_end(cache_key)
+                return deepcopy(cached)
+        try:
+            payload = store.read_time_series(scheme)
+            rows = payload.get("time_series") if isinstance(payload, dict) else []
+            summary = _summarize_time_series_rows(rows if isinstance(rows, list) else [])
+        except Exception:
+            return None
+        with self._ts_summary_lock:
+            self._ts_summary_cache[cache_key] = summary
+            self._ts_summary_cache.move_to_end(cache_key)
+            while len(self._ts_summary_cache) > 64:
+                self._ts_summary_cache.popitem(last=False)
+        return deepcopy(summary)
 
     def request_json(
         self,
@@ -131,8 +165,20 @@ class DirectServerAdapter:
         return parsed
 
 
+def _normalize_loopback_base_url(base_url: str) -> tuple[str, bool]:
+    """将 localhost 规范化为 127.0.0.1，避免 Windows IPv6 (::1) 回退造成 2 秒延迟。"""
+    clean = base_url.strip().rstrip("/")
+    parsed = urlparse(clean)
+    hostname = (parsed.hostname or "").lower()
+    is_loopback = hostname in {"localhost", "127.0.0.1", "::1"}
+    if hostname == "localhost":
+        netloc = f"127.0.0.1:{parsed.port}" if parsed.port else "127.0.0.1"
+        clean = parsed._replace(netloc=netloc).geturl().rstrip("/")
+    return clean, is_loopback
+
+
 class HttpServerAdapter:
-    """通过 HTTP 代理调用运行中的 Power Plan Web 服务，与浏览器实时共享任务队列。"""
+    """通过 HTTP/1.1 Keep-Alive 连接复用代理调用 Power Plan Web 服务（绕过回环系统代理，并发无锁阻塞）。"""
 
     def __init__(
         self,
@@ -143,37 +189,79 @@ class HttpServerAdapter:
         bearer_token: str = "",
         timeout: float = 60.0,
     ) -> None:
-        self.base_url = base_url.rstrip("/")
+        self.base_url, self._is_loopback = _normalize_loopback_base_url(base_url)
+        self._parsed = urlparse(self.base_url)
+        self._scheme = (self._parsed.scheme or "http").lower()
+        self._host = self._parsed.hostname or "127.0.0.1"
+        self._port = self._parsed.port or (443 if self._scheme == "https" else 80)
+        self._base_path = self._parsed.path.rstrip("/")
         self.username = username.strip()
         self.password = password
         self.bearer_token = bearer_token.strip()
         self.timeout = float(timeout)
         self._jar = CookieJar()
-        self._opener = build_opener(HTTPCookieProcessor(self._jar))
-        self._lock = threading.Lock()
+        handlers: list[Any] = [HTTPCookieProcessor(self._jar)]
+        if self._is_loopback:
+            # 显式绕过本机代理设置，避免代理软件/PAC 劫持本地回环请求
+            handlers.insert(0, ProxyHandler({}))
+        self._opener = build_opener(*handlers)
+        self._auth_lock = threading.Lock()
         self._logged_in = False
+        self._cookie_header = ""
+        self._tls = threading.local()
+
+    def _get_conn(self) -> http.client.HTTPConnection:
+        conn: http.client.HTTPConnection | None = getattr(self._tls, "conn", None)
+        if conn is not None:
+            return conn
+        if self._scheme == "https":
+            conn = http.client.HTTPSConnection(self._host, self._port, timeout=self.timeout)
+        else:
+            conn = http.client.HTTPConnection(self._host, self._port, timeout=self.timeout)
+        self._tls.conn = conn
+        return conn
+
+    def _reset_conn(self) -> None:
+        conn: http.client.HTTPConnection | None = getattr(self._tls, "conn", None)
+        self._tls.conn = None
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
     def is_healthy(self, timeout: float = 1.5) -> bool:
         try:
-            req = Request(f"{self.base_url}/api/health", method="GET")
-            with self._opener.open(req, timeout=timeout) as resp:
-                return int(getattr(resp, "status", 200)) == 200
+            conn_cls = http.client.HTTPSConnection if self._scheme == "https" else http.client.HTTPConnection
+            conn = conn_cls(self._host, self._port, timeout=timeout)
+            try:
+                conn.request("GET", f"{self._base_path}/api/health", headers={"Connection": "close"})
+                resp = conn.getresponse()
+                resp.read()
+                return int(resp.status) == 200
+            finally:
+                conn.close()
         except Exception:
             return False
 
-    def _ensure_login_unlocked(self) -> None:
-        if self._logged_in or not self.username or not self.password:
+    def _ensure_login(self, *, force: bool = False) -> None:
+        if (self._logged_in and not force) or not self.username or not self.password:
             return
-        body = json.dumps({"username": self.username, "password": self.password}).encode("utf-8")
-        req = Request(
-            f"{self.base_url}/api/auth/login",
-            data=body,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with self._opener.open(req, timeout=self.timeout) as resp:
-            if int(getattr(resp, "status", 200)) < 400:
-                self._logged_in = True
+        with self._auth_lock:
+            if self._logged_in and not force:
+                return
+            body = json.dumps({"username": self.username, "password": self.password}).encode("utf-8")
+            req = Request(
+                f"{self.base_url}/api/auth/login",
+                data=body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self._opener.open(req, timeout=self.timeout) as resp:
+                if int(getattr(resp, "status", 200)) < 400:
+                    self._logged_in = True
+                    cookies = [f"{c.name}={c.value}" for c in self._jar]
+                    self._cookie_header = "; ".join(cookies)
 
     def request_json(
         self,
@@ -189,33 +277,41 @@ class HttpServerAdapter:
             {k: v for k, v in (params or {}).items() if v is not None and v != ""},
             doseq=True,
         )
-        url = f"{self.base_url}{path}" + (f"?{query}" if query else "")
-        headers = {"Accept": "application/json"}
+        req_target = f"{self._base_path}{path}" + (f"?{query}" if query else "")
+        headers = {"Accept": "application/json", "Connection": "keep-alive"}
         if self.bearer_token:
             headers["Authorization"] = f"Bearer {self.bearer_token}"
         data: bytes | None = None
         if json_body is not None:
-            data = json.dumps(json_body, ensure_ascii=False).encode("utf-8")
+            data = json.dumps(json_body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             headers["Content-Type"] = "application/json"
 
-        with self._lock:
-            self._ensure_login_unlocked()
-            for attempt in range(2):
-                req = Request(url, data=data, headers=headers, method=method.upper())
-                try:
-                    with self._opener.open(req, timeout=self.timeout) as resp:
-                        return _decode_json_bytes(resp.read())
-                except HTTPError as exc:
-                    raw = exc.read()
-                    if exc.code == 401 and attempt == 0 and self.username and self.password:
-                        self._logged_in = False
-                        self._ensure_login_unlocked()
-                        continue
-                    parsed = _decode_json_bytes(raw)
-                    msg = str(parsed.get("message") or parsed.get("error") or f"HTTP {exc.code}")
-                    raise McpBackendError(msg, status=exc.code, code=str(parsed.get("error") or "http_error"), payload=parsed) from exc
-                except URLError as exc:
-                    raise McpBackendError(f"无法连接 Power Plan Web 服务（{self.base_url}）：{exc.reason}", status=502, code="unreachable") from exc
+        self._ensure_login()
+        clean_method = method.upper()
+        for attempt in range(2):
+            if self._cookie_header:
+                headers["Cookie"] = self._cookie_header
+            try:
+                conn = self._get_conn()
+                conn.request(clean_method, req_target, body=data, headers=headers)
+                resp = conn.getresponse()
+                raw = resp.read()
+                status = int(resp.status)
+                if status == 401 and attempt == 0 and self.username and self.password:
+                    self._ensure_login(force=True)
+                    continue
+                parsed = _decode_json_bytes(raw)
+                if status >= 400:
+                    msg = str(parsed.get("message") or parsed.get("error") or f"HTTP {status}")
+                    raise McpBackendError(msg, status=status, code=str(parsed.get("error") or "http_error"), payload=parsed)
+                return parsed
+            except McpBackendError:
+                raise
+            except (http.client.HTTPException, OSError) as exc:
+                self._reset_conn()
+                if attempt == 0:
+                    continue
+                raise McpBackendError(f"无法连接 Power Plan Web 服务（{self.base_url}）：{exc}", status=502, code="unreachable") from exc
         raise McpBackendError("请求失败", status=500)
 
 
@@ -413,6 +509,7 @@ class PowerPlanMcpServer:
         self._register_all_tools()
         self._register_all_resources()
         self._register_all_prompts()
+        self._cached_tools_list: list[dict[str, Any]] = [spec.to_mcp_dict() for spec in self._tools.values()]
 
     # ---------- 注册辅助 ----------
 
@@ -571,8 +668,7 @@ class PowerPlanMcpServer:
             return (None if is_notification else _jsonrpc_result(req_id, {})), session_id, LATEST_PROTOCOL_VERSION
 
         if method == "tools/list":
-            tools = [spec.to_mcp_dict() for spec in self._tools.values()]
-            return (None if is_notification else _jsonrpc_result(req_id, {"tools": tools})), session_id, LATEST_PROTOCOL_VERSION
+            return (None if is_notification else _jsonrpc_result(req_id, {"tools": self._cached_tools_list})), session_id, LATEST_PROTOCOL_VERSION
 
         if method == "tools/call":
             tool_name = str(params.get("name") or "").strip()
@@ -591,7 +687,7 @@ class PowerPlanMcpServer:
             try:
                 output = spec.handler(arguments, current_user)
                 structured = output if isinstance(output, dict) else {"result": output}
-                text_body = json.dumps(structured, ensure_ascii=False, indent=2)
+                text_body = json.dumps(structured, ensure_ascii=False, separators=(",", ":"))
                 call_result = {
                     "content": [{"type": "text", "text": text_body}],
                     "structuredContent": structured,
@@ -603,14 +699,14 @@ class PowerPlanMcpServer:
                     err_obj["status"] = exc.status
                     err_obj["code"] = exc.code
                 call_result = {
-                    "content": [{"type": "text", "text": json.dumps(err_obj, ensure_ascii=False, indent=2)}],
+                    "content": [{"type": "text", "text": json.dumps(err_obj, ensure_ascii=False, separators=(",", ":"))}],
                     "structuredContent": err_obj,
                     "isError": True,
                 }
             except Exception as exc:
                 err_obj = {"ok": False, "error": f"工具执行内部错误: {exc}"}
                 call_result = {
-                    "content": [{"type": "text", "text": json.dumps(err_obj, ensure_ascii=False, indent=2)}],
+                    "content": [{"type": "text", "text": json.dumps(err_obj, ensure_ascii=False, separators=(",", ":"))}],
                     "structuredContent": err_obj,
                     "isError": True,
                 }
@@ -778,7 +874,7 @@ class PowerPlanMcpServer:
             headers["Mcp-Session-Id"] = session_id
         if extra_headers:
             headers.update(extra_headers)
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         return int(status), headers, body
 
     # =========================================================================
@@ -1419,15 +1515,43 @@ class PowerPlanMcpServer:
     # =========================================================================
 
     def _tool_system_status(self, _args: dict[str, Any], user: dict | None) -> dict[str, Any]:
+        # 管理员角色一次拉取 /api/admin/system-status 即可拿到环境、求解器与任务汇总，避免 4 次重复调用
+        admin_status: dict[str, Any] | None = None
+        if user is None or user.get("role") == "admin":
+            try:
+                admin_status = self.adapter.request_json("GET", "/api/admin/system-status", current_user=user)
+            except McpBackendError:
+                admin_status = None
+        if isinstance(admin_status, dict) and admin_status.get("ok"):
+            env = admin_status.get("environment") if isinstance(admin_status.get("environment"), dict) else {}
+            solver_rows = admin_status.get("solvers") if isinstance(admin_status.get("solvers"), list) else []
+            solvers_map = {
+                str(r.get("key") or ""): {
+                    "label": str(r.get("label") or r.get("key") or ""),
+                    "native": bool(r.get("native")),
+                    "cvxpy": bool(r.get("cvxpy")),
+                }
+                for r in solver_rows
+                if isinstance(r, dict) and r.get("key")
+            }
+            return {
+                "ok": True,
+                "timestamp": admin_status.get("timestamp", ""),
+                "mcp_server": {"name": MCP_SERVER_NAME, "version": MCP_SERVER_VERSION, "tool_count": self.tool_count()},
+                "solvers": solvers_map,
+                "default_interface": env.get("default_interface", "cvxpy"),
+                "tasks_summary": {
+                    "total": int(env.get("running_tasks") or 0) + int(env.get("queued_tasks") or 0),
+                    "running": int(env.get("running_tasks") or 0),
+                    "queued": int(env.get("queued_tasks") or 0),
+                },
+                "environment": env,
+            }
+
         health = self.adapter.request_json("GET", "/api/health", current_user=user)
         caps = self.adapter.request_json("GET", "/api/planning/solver-capabilities", current_user=user)
         tasks_resp = self.adapter.request_json("GET", "/api/tasks", current_user=user)
         tasks = tasks_resp.get("tasks") if isinstance(tasks_resp.get("tasks"), list) else []
-        admin_status: dict[str, Any] | None = None
-        try:
-            admin_status = self.adapter.request_json("GET", "/api/admin/system-status", current_user=user)
-        except McpBackendError:
-            admin_status = None
         return {
             "ok": bool(health.get("ok", True)),
             "timestamp": health.get("timestamp", ""),
@@ -1439,7 +1563,7 @@ class PowerPlanMcpServer:
                 "running": sum(1 for t in tasks if t.get("status") in {"运行中", "计算中"}),
                 "queued": sum(1 for t in tasks if t.get("queued") or t.get("status") == "排队中"),
             },
-            "environment": (admin_status or {}).get("environment"),
+            "environment": None,
         }
 
     def _tool_tasks_list(self, args: dict[str, Any], user: dict | None) -> dict[str, Any]:
@@ -1474,9 +1598,17 @@ class PowerPlanMcpServer:
         encoded = quote(scheme, safe="")
         overview = self.adapter.request_json("GET", f"/api/planning/schemes/{encoded}/overview", current_user=user)
         if args.get("include_time_series_summary", True):
-            ts_resp = self.adapter.request_json("GET", f"/api/planning/schemes/{encoded}/time-series", current_user=user)
-            ts_rows = ts_resp.get("time_series") if isinstance(ts_resp.get("time_series"), list) else []
-            overview["time_series_summary"] = _summarize_time_series_rows(ts_rows)
+            fast_summary = (
+                self.adapter.get_time_series_summary_fast(scheme)
+                if isinstance(self.adapter, DirectServerAdapter)
+                else None
+            )
+            if fast_summary is not None:
+                overview["time_series_summary"] = fast_summary
+            else:
+                ts_resp = self.adapter.request_json("GET", f"/api/planning/schemes/{encoded}/time-series", current_user=user)
+                ts_rows = ts_resp.get("time_series") if isinstance(ts_resp.get("time_series"), list) else []
+                overview["time_series_summary"] = _summarize_time_series_rows(ts_rows)
         overview.pop("time_series", None)
         return overview
 

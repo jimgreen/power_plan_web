@@ -18,7 +18,9 @@ import argparse
 import hmac
 import json
 import os
+import socket
 import sys
+import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -102,6 +104,7 @@ def run_streamable_http(
     class StandaloneMcpHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         server_version = "PowerPlanMCP/1.0"
+        disable_nagle_algorithm = True
 
         def _authorized(self) -> bool:
             if not expected_token:
@@ -181,13 +184,46 @@ def run_streamable_http(
         def log_message(self, format: str, *args: object) -> None:
             return
 
-    httpd = ThreadingHTTPServer((host, port), StandaloneMcpHandler)
+    class McpThreadingHTTPServer(ThreadingHTTPServer):
+        daemon_threads = True
+        allow_reuse_address = True
+        request_queue_size = 256
+
+    class McpThreadingHTTPServerV6(McpThreadingHTTPServer):
+        address_family = socket.AF_INET6
+
+        def server_bind(self) -> None:
+            try:
+                self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            except OSError:
+                pass
+            super().server_bind()
+
+    bind_host = "127.0.0.1" if str(host).strip().lower() == "localhost" else host
+    httpd = McpThreadingHTTPServer((bind_host, port), StandaloneMcpHandler)
+    v6_httpd: McpThreadingHTTPServerV6 | None = None
+    if bind_host in {"127.0.0.1", "0.0.0.0"}:
+        v6_host = "::1" if bind_host == "127.0.0.1" else "::"
+        try:
+            v6_httpd = McpThreadingHTTPServerV6((v6_host, port), StandaloneMcpHandler)
+            threading.Thread(target=v6_httpd.serve_forever, name="mcp-ipv6-loopback", daemon=True).start()
+        except OSError:
+            v6_httpd = None
+
     sys.stderr.write(
-        f"[PowerPlan MCP] Streamable HTTP listening on http://{host}:{port}/mcp (alias /api/mcp), "
+        f"[PowerPlan MCP] Streamable HTTP listening on http://{bind_host}:{port}/mcp (alias /api/mcp, dual-stack={'on' if v6_httpd else 'off'}), "
         f"tools={mcp_srv.tool_count()}\n"
     )
     sys.stderr.flush()
-    httpd.serve_forever()
+    try:
+        httpd.serve_forever()
+    finally:
+        if v6_httpd is not None:
+            try:
+                v6_httpd.shutdown()
+                v6_httpd.server_close()
+            except Exception:
+                pass
 
 
 def main() -> None:

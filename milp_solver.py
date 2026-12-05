@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import redirect_stderr, redirect_stdout
+import importlib.metadata
 import importlib.util
 from types import SimpleNamespace
 from typing import Any, Callable
@@ -361,6 +362,38 @@ def solve_milp_with_backend(
             problem_name,
         )
     raise ValueError(f"未知MILP求解器：{solver}")
+
+
+def solver_capabilities_fast() -> dict[str, Any]:
+    """毫秒级轻量求解器探测（仅查模块 spec 与包元数据，不触发 cvxpy 重型导入，耗时 < 5ms）。"""
+    cvxpy_available = module_available("cvxpy")
+    cvxpy_version = ""
+    if cvxpy_available:
+        try:
+            cvxpy_version = str(importlib.metadata.version("cvxpy") or "")
+        except Exception:
+            cvxpy_version = "installed"
+
+    solvers: dict[str, dict[str, Any]] = {}
+    for solver in DEFAULT_SOLVER_ORDER:
+        native_ok = module_available(NATIVE_SOLVER_MODULES[solver])
+        cvxpy_name = CVXPY_SOLVER_NAMES.get(solver, "")
+        # CVXPY 侧：scipy(HiGHS) 随 scipy 可用，商业求解器依赖对应 Python 包可用
+        cvxpy_ok = bool(cvxpy_available and cvxpy_name and native_ok)
+        solvers[solver] = {
+            "label": SOLVER_LABELS[solver],
+            "native": native_ok,
+            "cvxpy": cvxpy_ok,
+        }
+    return {
+        "default_interface": "cvxpy",
+        "interfaces": {
+            "cvxpy": {"label": "CVXPY通用接口", "available": cvxpy_available, "version": cvxpy_version},
+            "native": {"label": "优化求解器原生接口", "available": True},
+        },
+        "solvers": solvers,
+        "fast_probe": True,
+    }
 
 
 def solver_capabilities() -> dict[str, Any]:

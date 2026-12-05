@@ -19,6 +19,7 @@ import os
 import queue
 import re
 import secrets
+import socket
 import sqlite3
 import ssl
 import tempfile
@@ -98,22 +99,43 @@ import planning_store
 import reliability
 
 _SOLVER_CAPABILITIES_CACHE_LOCK = threading.Lock()
-_SOLVER_CAPABILITIES_CACHE: dict[str, object] = {"ts": 0.0, "value": None}
+_SOLVER_CAPABILITIES_CACHE: dict[str, object] = {"ts": 0.0, "value": None, "warming": False}
+
+
+def _start_solver_capabilities_warmup(*, force: bool = False) -> None:
+    """后台守护线程异步完成完整 CVXPY 求解器探测，避免阻塞任何 MCP 或 Web 请求线程。"""
+    with _SOLVER_CAPABILITIES_CACHE_LOCK:
+        if _SOLVER_CAPABILITIES_CACHE.get("warming"):
+            return
+        if not force and _SOLVER_CAPABILITIES_CACHE.get("value") is not None:
+            return
+        _SOLVER_CAPABILITIES_CACHE["warming"] = True
+
+    def _worker() -> None:
+        try:
+            caps = milp_solver.solver_capabilities()
+            with _SOLVER_CAPABILITIES_CACHE_LOCK:
+                _SOLVER_CAPABILITIES_CACHE["value"] = caps
+                _SOLVER_CAPABILITIES_CACHE["ts"] = time.monotonic()
+        except Exception:
+            pass
+        finally:
+            with _SOLVER_CAPABILITIES_CACHE_LOCK:
+                _SOLVER_CAPABILITIES_CACHE["warming"] = False
+
+    threading.Thread(target=_worker, name="solver-cap-warmup", daemon=True).start()
 
 
 def _cached_solver_capabilities(force_refresh: bool = False) -> dict:
-    """进程级缓存求解器探测结果，避免每次诊断请求重复加载 cvxpy（原耗时 ~4.8s）。"""
-    now = time.monotonic()
+    """进程级非阻塞求解器探测缓存：命中秒返回，冷态先返毫秒级 fast_probe 并后台异步预热。"""
     with _SOLVER_CAPABILITIES_CACHE_LOCK:
         cached = _SOLVER_CAPABILITIES_CACHE.get("value")
-        ts = float(_SOLVER_CAPABILITIES_CACHE.get("ts") or 0.0)
-        if not force_refresh and cached is not None and (now - ts) < 300.0:
-            return cached  # type: ignore[return-value]
-    caps = milp_solver.solver_capabilities()
-    with _SOLVER_CAPABILITIES_CACHE_LOCK:
-        _SOLVER_CAPABILITIES_CACHE["value"] = caps
-        _SOLVER_CAPABILITIES_CACHE["ts"] = now
-    return caps
+    if not force_refresh and cached is not None:
+        return cached  # type: ignore[return-value]
+    _start_solver_capabilities_warmup(force=force_refresh)
+    if cached is not None:
+        return cached  # type: ignore[return-value]
+    return milp_solver.solver_capabilities_fast()
 
 
 WEB_ROOT = Path(__file__).resolve().parent
@@ -11138,6 +11160,7 @@ MAX_UPLOAD_REQUEST_BODY_BYTES = 80 * 1024 * 1024
 class PowerPlanHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "PowerPlan/1.0"
+    disable_nagle_algorithm = True
 
     def _current_user(self) -> dict | None:
         token = _session_token_from_cookie(self.headers.get("Cookie"))
@@ -11548,9 +11571,41 @@ class PowerPlanThreadingHTTPServer(ThreadingHTTPServer):
     request_queue_size = 256
 
 
+class PowerPlanThreadingHTTPServerV6(PowerPlanThreadingHTTPServer):
+    """IPv6 回环双栈伴随监听，消除 Windows 下访问 localhost(::1) 2 秒回退延迟。"""
+
+    address_family = socket.AF_INET6
+
+    def server_bind(self) -> None:
+        try:
+            self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        except OSError:
+            pass
+        super().server_bind()
+
+
 def run(host: str = "127.0.0.1", port: int = 8866) -> None:
-    server = PowerPlanThreadingHTTPServer((host, port), PowerPlanHandler)
-    server.serve_forever()
+    # 启动即后台静默预热求解器能力，彻底避免首次 MCP / 诊断调用阻塞
+    _start_solver_capabilities_warmup()
+    bind_host = "127.0.0.1" if str(host).strip().lower() == "localhost" else host
+    server = PowerPlanThreadingHTTPServer((bind_host, port), PowerPlanHandler)
+    v6_server: PowerPlanThreadingHTTPServerV6 | None = None
+    if bind_host in {"127.0.0.1", "0.0.0.0"}:
+        v6_host = "::1" if bind_host == "127.0.0.1" else "::"
+        try:
+            v6_server = PowerPlanThreadingHTTPServerV6((v6_host, port), PowerPlanHandler)
+            threading.Thread(target=v6_server.serve_forever, name="http-ipv6-loopback", daemon=True).start()
+        except OSError:
+            v6_server = None
+    try:
+        server.serve_forever()
+    finally:
+        if v6_server is not None:
+            try:
+                v6_server.shutdown()
+                v6_server.server_close()
+            except Exception:
+                pass
 
 
 def main() -> None:
