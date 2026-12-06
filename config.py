@@ -178,6 +178,15 @@ def _clean_text(value: Any) -> str:
     return str(value).strip()
 
 
+def _is_ephemeral_port(value: int | str | None) -> bool:
+    """判断是否为用于测试绑定随机空闲端口的 0 端口。"""
+    if value is None or isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return value == 0
+    return isinstance(value, str) and value.strip() == "0"
+
+
 def resolve_workspace_and_scene(
     workspace: str | Path | None = None,
     scene: str | None = None,
@@ -200,9 +209,11 @@ def resolve_scene_workbook(
     workspace: str | Path | None = None,
     scene: str | None = None,
     filename: str = "parameters.xlsx",
+    *,
+    runtime: str | None = None,
 ) -> Path:
     """向后兼容：返回指定或默认场景下的工作簿路径（默认 ``parameters.xlsx``）。"""
-    return resolve_scene_dir(workspace, scene) / filename
+    return resolve_scene_dir(workspace, scene, runtime=runtime) / filename
 
 
 def apply_runtime_config(
@@ -212,14 +223,28 @@ def apply_runtime_config(
     runtime: str | None = None,
     host: str | None = None,
     port: int | str | None = None,
+    service: str | None = None,
 ) -> tuple[Path, str]:
     """向后兼容：根据入口参数更新进程级运行时配置并返回 ``(workspace, scene)``。"""
     current = get_config()
     eff_ws = workspace if (workspace is not None and _clean_text(workspace)) else (current.workspace if current.path_overridden else None)
     eff_rt = runtime if runtime is not None else (current.runtime if current.path_overridden else None)
     eff_sc = scene if (scene is not None and _clean_text(scene)) else (current.scene if current.path_overridden else None)
-    if eff_ws is not None or eff_rt is not None or eff_sc is not None or host is not None or port is not None:
-        configure(workspace=eff_ws, runtime=eff_rt, scene=eff_sc, host=host, port=port)
+    eff_host = host if (host is not None and _clean_text(host)) else (current.host if current.overridden else None)
+    eff_port = None if _is_ephemeral_port(port) else (
+        port if (port is not None and (not isinstance(port, str) or port.strip())) else None
+    )
+    eff_ports = current.ports_dict if (eff_port is None and current.overridden) else None
+    if eff_ws is not None or eff_rt is not None or eff_sc is not None or eff_host is not None or eff_port is not None:
+        configure(
+            workspace=eff_ws,
+            runtime=eff_rt,
+            scene=eff_sc,
+            host=eff_host,
+            port=eff_port,
+            service=service,
+            ports=eff_ports,
+        )
     return get_workspace(), get_scene()
 
 
@@ -258,22 +283,22 @@ def add_workspace_scene_arguments(parser: argparse.ArgumentParser) -> argparse.A
     return parser
 
 
-def apply_cli_args(args: argparse.Namespace) -> tuple[Path, str]:
-    """向后兼容：将 argparse 解析结果中的 workspace / runtime / scene 应用到运行时配置。"""
+def apply_cli_args(args: argparse.Namespace, *, service: str | None = None) -> tuple[Path, str]:
+    """向后兼容：将 argparse 解析结果中的 workspace / runtime / scene / host / port 应用到运行时配置。"""
     return apply_runtime_config(
         workspace=getattr(args, "workspace", None),
         runtime=getattr(args, "runtime", None),
         scene=getattr(args, "scene", None),
         host=getattr(args, "host", None),
         port=getattr(args, "port", None),
+        service=service,
     )
 
 
 def as_dict() -> dict[str, str]:
-    """向后兼容：返回当前生效配置摘要字典。"""
+    """向后兼容：返回当前生效配置摘要字典（完整运行配置请使用 get_config().to_dict()）。"""
     return {
         "workspace": str(get_workspace()),
-        "runtime": get_runtime(),
         "scene": get_scene(),
     }
 
@@ -428,18 +453,19 @@ def get_scene(override: str | os.PathLike[str] | None = None) -> str:
 def get_host(override: str | None = None) -> str:
     if override is not None and str(override).strip():
         return normalize_host(override, default=HOST)
-    return get_config().host
+    return resolve_config().host if not get_config().overridden else get_config().host
 
 
 def get_port(service: str | None = None, *, override: int | str | None = None) -> int:
-    base_port = get_config().get_port(service)
+    base_cfg = resolve_config(service=service) if not get_config().overridden else get_config()
+    base_port = base_cfg.get_port(service)
     if override is not None and (not isinstance(override, str) or override.strip()):
         return normalize_port(override, default=base_port)
     return base_port
 
 
 def get_ports() -> dict[str, int]:
-    return get_config().ports_dict
+    return resolve_config().ports_dict if not get_config().overridden else get_config().ports_dict
 
 
 def get_scene_dir(
@@ -540,12 +566,13 @@ def add_config_arguments(
 
 
 def apply_cli_config(args: argparse.Namespace, *, service: str | None = None) -> RuntimeConfig:
+    raw_port = getattr(args, "port", None)
     return configure(
         workspace=getattr(args, "workspace", None),
         runtime=getattr(args, "runtime", None),
         scene=getattr(args, "scene", None),
         host=getattr(args, "host", None),
-        port=getattr(args, "port", None),
+        port=None if _is_ephemeral_port(raw_port) else raw_port,
         service=service,
     )
 

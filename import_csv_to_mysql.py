@@ -169,7 +169,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
     workspace, scene = app_config.apply_cli_args(args)
-    server.configure_runtime(workspace=workspace, scene=scene)
+    server.configure_runtime(workspace=workspace, runtime=args.runtime, scene=scene)
     execute_schema()
     insert_seed_data()
     print(f"MySQL schema initialized and CSV seed data imported (workspace={workspace}, scene={scene}).")

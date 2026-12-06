@@ -2532,18 +2532,49 @@
     }
 
     async copyText(text, okMsg) {
-      try {
-        await navigator.clipboard.writeText(String(text || ""));
-        this.showToast(okMsg || tr("已复制"));
-      } catch {
+      const value = String(text ?? "");
+      const copyWithFallback = async () => {
+        if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+          try {
+            await navigator.clipboard.writeText(value);
+            return true;
+          } catch {
+            // 非 HTTPS 局域网环境或权限受限时回退至同步选区复制
+          }
+        }
+        const openDialogs = document.querySelectorAll("dialog[open]");
+        const host = openDialogs.length ? openDialogs[openDialogs.length - 1] : document.body;
         const ta = document.createElement("textarea");
-        ta.value = String(text || "");
-        document.body.appendChild(ta);
+        ta.value = value;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.top = "0";
+        ta.style.left = "-9999px";
+        ta.style.opacity = "0";
+        ta.style.pointerEvents = "none";
+        host.append(ta);
+        ta.focus({ preventScroll: true });
         ta.select();
-        document.execCommand("copy");
+        let copied = false;
+        const onCopy = (event) => {
+          if (event.clipboardData) {
+            event.clipboardData.setData("text/plain", value);
+            event.preventDefault();
+            copied = true;
+          }
+        };
+        document.addEventListener("copy", onCopy);
+        try {
+          copied = document.execCommand("copy") || copied;
+        } catch {
+          // 忽略同步复制异常
+        }
+        document.removeEventListener("copy", onCopy);
         ta.remove();
-        this.showToast(okMsg || tr("已复制"));
-      }
+        return copied;
+      };
+      const ok = await copyWithFallback();
+      this.showToast(ok ? (okMsg || tr("已复制")) : tr("复制失败，请手动 Ctrl+C"));
     }
 
     autoResizeTextarea() {

@@ -37,25 +37,53 @@ MCP_HTTP_PATHS = frozenset({"/mcp", "/api/mcp"})
 MAX_MCP_BODY_BYTES = 16 * 1024 * 1024
 
 
+def _default_web_api_url() -> str:
+    """动态解析默认 Web API 地址：环境变量 POWER_PLAN_API_URL > config.HOST + config.PORTS['web']。"""
+    env_url = os.environ.get("POWER_PLAN_API_URL", "").strip()
+    if env_url:
+        return env_url
+    web_host = config.get_host()
+    connect_host = "127.0.0.1" if web_host in {"0.0.0.0", "::", "localhost"} else web_host
+    if ":" in connect_host and not connect_host.startswith("["):
+        connect_host = f"[{connect_host}]"
+    return f"http://{connect_host}:{config.get_port('web')}"
+
+
+def _resolve_mcp_host(host: str | None = None) -> str:
+    """解析 MCP 服务监听主机：显式参数 > POWER_PLAN_MCP_HOST > config.get_host()。"""
+    if host is not None and str(host).strip():
+        return config.get_host(host)
+    env_mcp_host = os.environ.get("POWER_PLAN_MCP_HOST", "").strip()
+    if env_mcp_host:
+        return config.get_host(env_mcp_host)
+    return config.get_host()
+
+
 def build_mcp_server(
     *,
     mode: str = "auto",
-    api_url: str = "http://127.0.0.1:8866",
+    api_url: str | None = None,
     username: str = "",
     password: str = "",
     bearer_token: str = "",
     workspace: str | Path | None = None,
+    runtime: str | None = None,
     scene: str | None = None,
 ) -> tuple[mcp_service.PowerPlanMcpServer, str]:
     """依据 mode 构建 MCP 服务实例并返回实际选用的后端模式（http / direct）。"""
-    resolved_workspace, resolved_scene = config.apply_runtime_config(workspace=workspace, scene=scene)
+    resolved_workspace, resolved_scene = config.apply_runtime_config(
+        workspace=workspace,
+        runtime=runtime,
+        scene=scene,
+    )
+    effective_api_url = (api_url or "").strip() or _default_web_api_url()
     clean_mode = (mode or "auto").strip().lower()
     if clean_mode not in {"auto", "http", "direct"}:
         raise ValueError(f"不支持的运行模式: {mode}，可选 auto / http / direct")
 
     if clean_mode in {"auto", "http"}:
         http_adapter = mcp_service.HttpServerAdapter(
-            api_url,
+            effective_api_url,
             username=username,
             password=password,
             bearer_token=bearer_token,
@@ -67,7 +95,7 @@ def build_mcp_server(
     os.environ.setdefault("POWER_PLAN_DISABLE_VENV_BOOTSTRAP", "1")
     import server  # noqa: E402
 
-    server.configure_runtime(workspace=resolved_workspace, scene=resolved_scene)
+    server.configure_runtime(workspace=resolved_workspace, runtime=runtime, scene=resolved_scene)
     return mcp_service.PowerPlanMcpServer(mcp_service.DirectServerAdapter(server)), "direct"
 
 
@@ -99,12 +127,14 @@ def run_stdio(mcp_srv: mcp_service.PowerPlanMcpServer) -> None:
 def run_streamable_http(
     mcp_srv: mcp_service.PowerPlanMcpServer,
     *,
-    host: str = "127.0.0.1",
-    port: int = 8867,
+    host: str | None = None,
+    port: int | None = None,
     require_token: str = "",
 ) -> None:
     """独立启动 Streamable HTTP 服务，暴露 /mcp 与 /api/mcp。"""
     expected_token = require_token.strip()
+    effective_host = _resolve_mcp_host(host)
+    effective_port = 0 if port == 0 else config.get_port("mcp", override=port)
 
     class StandaloneMcpHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -204,19 +234,20 @@ def run_streamable_http(
                 pass
             super().server_bind()
 
-    bind_host = "127.0.0.1" if str(host).strip().lower() == "localhost" else host
-    httpd = McpThreadingHTTPServer((bind_host, port), StandaloneMcpHandler)
+    bind_host = "127.0.0.1" if str(effective_host).strip().lower() == "localhost" else effective_host
+    httpd = McpThreadingHTTPServer((bind_host, effective_port), StandaloneMcpHandler)
+    actual_port = int(httpd.server_address[1])
     v6_httpd: McpThreadingHTTPServerV6 | None = None
     if bind_host in {"127.0.0.1", "0.0.0.0"}:
         v6_host = "::1" if bind_host == "127.0.0.1" else "::"
         try:
-            v6_httpd = McpThreadingHTTPServerV6((v6_host, port), StandaloneMcpHandler)
+            v6_httpd = McpThreadingHTTPServerV6((v6_host, actual_port), StandaloneMcpHandler)
             threading.Thread(target=v6_httpd.serve_forever, name="mcp-ipv6-loopback", daemon=True).start()
         except OSError:
             v6_httpd = None
 
     sys.stderr.write(
-        f"[PowerPlan MCP] Streamable HTTP listening on http://{bind_host}:{port}/mcp (alias /api/mcp, dual-stack={'on' if v6_httpd else 'off'}), "
+        f"[PowerPlan MCP] Streamable HTTP listening on http://{bind_host}:{actual_port}/mcp (alias /api/mcp, dual-stack={'on' if v6_httpd else 'off'}), "
         f"tools={mcp_srv.tool_count()}\n"
     )
     sys.stderr.flush()
@@ -239,15 +270,28 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=os.environ.get("POWER_PLAN_MCP_TRANSPORT", "streamable-http"),
         help="传输协议（默认 streamable-http，也支持 stdio）",
     )
-    parser.add_argument("--host", default=os.environ.get("POWER_PLAN_MCP_HOST", "127.0.0.1"))
-    parser.add_argument("--port", type=int, default=int(os.environ.get("POWER_PLAN_MCP_PORT", "8867")))
+    parser.add_argument(
+        "--host",
+        default=None,
+        help="MCP 服务监听主机地址（未指定时默认读取 POWER_PLAN_MCP_HOST / config.HOST）",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=None,
+        help="MCP 服务监听端口（未指定时默认读取 POWER_PLAN_MCP_PORT / config.PORTS['mcp']；传 0 表示绑定随机空闲端口）",
+    )
     parser.add_argument(
         "--mode",
         choices=("auto", "http", "direct"),
         default=os.environ.get("POWER_PLAN_MCP_MODE", "auto"),
         help="后端联动模式：auto（优先连运行中的 Web 服务，离线回退进程内）| http | direct",
     )
-    parser.add_argument("--api-url", default=os.environ.get("POWER_PLAN_API_URL", "http://127.0.0.1:8866"))
+    parser.add_argument(
+        "--api-url",
+        default=None,
+        help="主 Web 服务 API 地址（未指定时读取 POWER_PLAN_API_URL 或基于 config.HOST 与 config.PORTS['web'] 自动拼接）",
+    )
     parser.add_argument("--username", default=os.environ.get("POWER_PLAN_USERNAME", ""))
     parser.add_argument("--password", default=os.environ.get("POWER_PLAN_PASSWORD", ""))
     parser.add_argument("--token", default=os.environ.get("POWER_PLAN_MCP_TOKEN", ""))
@@ -257,7 +301,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> None:
     args = build_arg_parser().parse_args(argv)
-    workspace, scene = config.apply_cli_args(args)
+    effective_host = (
+        args.host
+        if (args.host is not None and str(args.host).strip())
+        else (os.environ.get("POWER_PLAN_MCP_HOST", "").strip() or None)
+    )
+    workspace, scene = config.apply_runtime_config(
+        workspace=args.workspace,
+        runtime=args.runtime,
+        scene=args.scene,
+        host=effective_host,
+        port=args.port,
+        service="mcp",
+    )
 
     mcp_srv, actual_mode = build_mcp_server(
         mode=args.mode,
@@ -266,6 +322,7 @@ def main(argv: list[str] | None = None) -> None:
         password=args.password,
         bearer_token=args.token,
         workspace=workspace,
+        runtime=args.runtime,
         scene=scene,
     )
     if args.transport == "stdio":
@@ -275,7 +332,7 @@ def main(argv: list[str] | None = None) -> None:
         sys.stderr.flush()
         run_stdio(mcp_srv)
     else:
-        run_streamable_http(mcp_srv, host=args.host, port=args.port, require_token=args.token)
+        run_streamable_http(mcp_srv, host=effective_host, port=args.port, require_token=args.token)
 
 
 if __name__ == "__main__":

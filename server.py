@@ -7601,10 +7601,16 @@ USER_STORE = UserStore()
 def configure_runtime(
     workspace: str | Path | None = None,
     scene: str | None = None,
+    *,
+    runtime: str | None = None,
 ) -> tuple[Path, str]:
-    """根据入口参数或 config.py 更新服务端运行期 workspace 与默认 scene，并刷新方案存储实例。"""
+    """根据入口参数或 config.py 更新服务端运行期 workspace / runtime 与默认 scene，并刷新方案存储实例。"""
     global PLANNING_STORE
-    resolved_workspace, resolved_scene = config.apply_runtime_config(workspace=workspace, scene=scene)
+    resolved_workspace, resolved_scene = config.apply_runtime_config(
+        workspace=workspace,
+        runtime=runtime,
+        scene=scene,
+    )
     if PLANNING_STORE.root != resolved_workspace:
         PLANNING_STORE = planning_store.PlanningStore(root=resolved_workspace)
         RESULT_WORKBOOK_HEALTH_CACHE.clear()
@@ -11616,22 +11622,26 @@ class PowerPlanThreadingHTTPServerV6(PowerPlanThreadingHTTPServer):
 
 
 def run(
-    host: str = "127.0.0.1",
-    port: int = 8866,
+    host: str | None = None,
+    port: int | None = None,
     *,
     workspace: str | Path | None = None,
+    runtime: str | None = None,
     scene: str | None = None,
 ) -> None:
-    configure_runtime(workspace=workspace, scene=scene)
+    configure_runtime(workspace=workspace, runtime=runtime, scene=scene)
     # 启动即后台静默预热求解器能力，彻底避免首次 MCP / 诊断调用阻塞
     _start_solver_capabilities_warmup()
-    bind_host = "127.0.0.1" if str(host).strip().lower() == "localhost" else host
-    server = PowerPlanThreadingHTTPServer((bind_host, port), PowerPlanHandler)
+    effective_host = config.get_host(host)
+    effective_port = 0 if port == 0 else config.get_port("web", override=port)
+    bind_host = "127.0.0.1" if str(effective_host).strip().lower() == "localhost" else effective_host
+    server = PowerPlanThreadingHTTPServer((bind_host, effective_port), PowerPlanHandler)
+    actual_port = int(server.server_address[1])
     v6_server: PowerPlanThreadingHTTPServerV6 | None = None
     if bind_host in {"127.0.0.1", "0.0.0.0"}:
         v6_host = "::1" if bind_host == "127.0.0.1" else "::"
         try:
-            v6_server = PowerPlanThreadingHTTPServerV6((v6_host, port), PowerPlanHandler)
+            v6_server = PowerPlanThreadingHTTPServerV6((v6_host, actual_port), PowerPlanHandler)
             threading.Thread(target=v6_server.serve_forever, name="http-ipv6-loopback", daemon=True).start()
         except OSError:
             v6_server = None
@@ -11648,16 +11658,25 @@ def run(
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run the power plan server.")
-    parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", default=8866, type=int)
+    parser.add_argument(
+        "--host",
+        default=None,
+        help="服务监听主机地址（未指定时默认读取 config.HOST / POWER_PLAN_HOST）",
+    )
+    parser.add_argument(
+        "--port",
+        default=None,
+        type=int,
+        help="服务监听端口（未指定时默认读取 config.PORTS['web'] / POWER_PLAN_WEB_PORT；传 0 表示绑定随机空闲端口）",
+    )
     config.add_workspace_scene_arguments(parser)
     return parser
 
 
 def main(argv: list[str] | None = None) -> None:
     args = build_arg_parser().parse_args(argv)
-    workspace, scene = config.apply_cli_args(args)
-    run(args.host, args.port, workspace=workspace, scene=scene)
+    workspace, scene = config.apply_cli_args(args, service="web")
+    run(args.host, args.port, workspace=workspace, runtime=args.runtime, scene=scene)
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from openpyxl import Workbook
 
@@ -129,6 +130,126 @@ class ConfigModuleTests(unittest.TestCase):
             payload = json.loads(body.decode("utf-8"))
             self.assertEqual(payload["workspace"], str(custom_ws.resolve()))
             self.assertEqual(payload["scene"], "station_x")
+
+    def test_dynamic_host_and_port_getters_follow_constants_env_and_lock(self) -> None:
+        env_keys = (
+            "POWER_PLAN_HOST",
+            "POWER_PLAN_PORT",
+            "POWER_PLAN_WEB_PORT",
+            "POWER_PLAN_MCP_PORT",
+            "POWER_PLAN_MCP_HOST",
+            "POWER_PLAN_API_URL",
+        )
+        saved_env = {k: os.environ.pop(k, None) for k in env_keys}
+        orig_host = config.HOST
+        orig_port = config.PORT
+        orig_ports = dict(config.PORTS)
+        try:
+            config.reset_config()
+            self.assertEqual(config.get_host(), orig_host)
+            self.assertEqual(config.get_port(), orig_port)
+            self.assertEqual(config.get_port("web"), orig_ports["web"])
+            self.assertEqual(config.get_port("mcp"), orig_ports["mcp"])
+            self.assertEqual(config.get_ports(), orig_ports)
+
+            # 1. 未锁定时动态响应模块常量修改
+            config.HOST = "0.0.0.0"
+            config.PORT = 18866
+            config.PORTS = {"web": 18866, "mcp": 18867}
+            self.assertEqual(config.get_host(), "0.0.0.0")
+            self.assertEqual(config.get_port(), 18866)
+            self.assertEqual(config.get_port("web"), 18866)
+            self.assertEqual(config.get_port("mcp"), 18867)
+            self.assertEqual(config.get_ports(), {"web": 18866, "mcp": 18867})
+            self.assertEqual(mcp_server._default_web_api_url(), "http://127.0.0.1:18866")
+
+            # 2. 未锁定时动态响应环境变量覆盖
+            os.environ["POWER_PLAN_HOST"] = "192.168.10.20"
+            os.environ["POWER_PLAN_WEB_PORT"] = "28866"
+            os.environ["POWER_PLAN_MCP_PORT"] = "28867"
+            self.assertEqual(config.get_host(), "192.168.10.20")
+            self.assertEqual(config.get_port("web"), 28866)
+            self.assertEqual(config.get_port("mcp"), 28867)
+            self.assertEqual(config.get_ports(), {"web": 28866, "mcp": 28867})
+            self.assertEqual(mcp_server._default_web_api_url(), "http://192.168.10.20:28866")
+
+            # 3. configure() 锁定覆盖后不再受常量/环境变量漂移影响
+            config.configure(host="10.0.0.5", port=38867, service="mcp")
+            os.environ["POWER_PLAN_HOST"] = "10.0.0.99"
+            os.environ["POWER_PLAN_MCP_PORT"] = "39999"
+            self.assertEqual(config.get_host(), "10.0.0.5")
+            self.assertEqual(config.get_port("mcp"), 38867)
+
+            # 4. reset_config() 解除锁定后恢复动态读取
+            config.reset_config()
+            self.assertEqual(config.get_host(), "10.0.0.99")
+            self.assertEqual(config.get_port("mcp"), 39999)
+        finally:
+            config.HOST = orig_host
+            config.PORT = orig_port
+            config.PORTS = orig_ports
+            for k, v in saved_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+            config.reset_config()
+
+    def test_server_and_mcp_cli_defaults_and_ephemeral_port_zero(self) -> None:
+        # 1. CLI 默认值为 None，不再硬编码 127.0.0.1 或端口号
+        srv_args = server.build_arg_parser().parse_args([])
+        self.assertIsNone(srv_args.host)
+        self.assertIsNone(srv_args.port)
+
+        mcp_args = mcp_server.build_arg_parser().parse_args([])
+        self.assertIsNone(mcp_args.host)
+        self.assertIsNone(mcp_args.port)
+        self.assertIsNone(mcp_args.api_url)
+
+        # 2. 显式传入 --port 0 不触发 normalize_port ValueError，并在服务绑定中保留 0
+        srv_zero_args = server.build_arg_parser().parse_args(["--port", "0"])
+        config.apply_cli_args(srv_zero_args, service="web")
+        config.apply_cli_config(srv_zero_args, service="web")
+        self.assertEqual(srv_zero_args.port, 0)
+
+        captured_addrs: list[tuple[str, int]] = []
+
+        class _DummyServer:
+            def __init__(self, addr, _handler):
+                captured_addrs.append(addr)
+                self.server_address = (addr[0], 54321 if addr[1] == 0 else addr[1])
+
+            def serve_forever(self):
+                return None
+
+            def shutdown(self):
+                return None
+
+            def server_close(self):
+                return None
+
+        with patch.object(server, "PowerPlanThreadingHTTPServer", _DummyServer), patch.object(
+            server, "PowerPlanThreadingHTTPServerV6", side_effect=OSError("skip v6")
+        ), patch.object(server, "_start_solver_capabilities_warmup"):
+            server.run(port=0)
+        self.assertEqual(captured_addrs[-1], (config.get_host(), 0))
+
+        # 3. MCP 显式传入 port=0 同样原样保留 0
+        mcp_captured: list[tuple[str, int]] = []
+
+        class _DummyMcpSrv:
+            def tool_count(self) -> int:
+                return 0
+
+        def _fake_bind(self, addr, _handler):
+            mcp_captured.append(addr)
+            self.server_address = (addr[0], 54322 if addr[1] == 0 else addr[1])
+
+        with patch.object(mcp_server.ThreadingHTTPServer, "__init__", _fake_bind), patch.object(
+            mcp_server.ThreadingHTTPServer, "serve_forever", return_value=None
+        ):
+            mcp_server.run_streamable_http(_DummyMcpSrv(), host="127.0.0.1", port=0)
+        self.assertEqual(mcp_captured[0], ("127.0.0.1", 0))
 
 
 class EntrypointCliArgumentTests(unittest.TestCase):
