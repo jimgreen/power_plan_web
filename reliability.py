@@ -13,17 +13,22 @@ Returned payloads contain only JSON-serializable Python values.
 
 from __future__ import annotations
 
+import argparse
 from concurrent.futures import ProcessPoolExecutor
+import json
 import math
 import multiprocessing
 import os
+from pathlib import Path
 import random
 import statistics
 from typing import Any, Mapping, Sequence
 
 import numpy as np
 
+import config as app_config
 import estimate
+import planning_store
 
 
 SCHEMA_VERSION = "1.0"
@@ -1895,9 +1900,81 @@ def unique_strings(values: Sequence[Any]) -> list[str]:
     return result
 
 
+def build_arg_parser() -> argparse.ArgumentParser:
+    """构建供电可靠性评估 CLI 参数解析器，支持 --workspace 与 --scene 参数覆盖。"""
+    parser = argparse.ArgumentParser(description="Run independent post-planning supply reliability assessment.")
+    app_config.add_workspace_scene_arguments(parser)
+    parser.add_argument(
+        "--workbook",
+        type=Path,
+        default=None,
+        help="可选：显式指定参数工作簿路径（未指定时使用 workspace/scene/parameters.xlsx）",
+    )
+    parser.add_argument(
+        "--planning-result",
+        type=Path,
+        default=None,
+        help="可选：规划结果文件路径（.json 或 .xlsx），未指定时自动尝试读取场景目录结果",
+    )
+    parser.add_argument(
+        "--years",
+        type=int,
+        default=None,
+        help="可选：覆盖顺序蒙特卡洛仿真年数",
+    )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help="可选：覆盖随机数种子",
+    )
+    parser.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        default=None,
+        help="可选：可靠性评估结果输出 JSON 路径（未指定时默认写入场景目录下 reliability_result.json）",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_arg_parser()
+    args = parser.parse_args(argv)
+    workspace, scene = app_config.apply_cli_args(args)
+    scene_dir = app_config.resolve_scene_dir(workspace, scene)
+    workbook_path = args.workbook or app_config.resolve_scene_workbook(workspace, scene)
+    output_path = args.output or (scene_dir / "reliability_result.json")
+
+    payload = planning_store.read_workbook(workbook_path, workbook_path.parent.name)
+    planning_rows: list[dict[str, Any]] | None = None
+    candidate_result = args.planning_result
+    if candidate_result is None:
+        for default_name in ("planning_result.json", "opt_results.xlsx"):
+            default_path = scene_dir / default_name
+            if default_path.exists():
+                candidate_result = default_path
+                break
+    if candidate_result is not None:
+        planning_rows = estimate._load_planning_result_rows(candidate_result)
+
+    overrides: dict[str, Any] = {}
+    if args.years is not None:
+        overrides["simulation_years"] = args.years
+    if args.seed is not None:
+        overrides["seed"] = args.seed
+
+    result = run_reliability_assessment(payload, planning_rows, overrides or None)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+    return 0
+
+
 __all__ = [
+    "build_arg_parser",
     "build_reliability_case",
     "dispatch_hourly",
+    "main",
     "mean_confidence_interval",
     "quantile",
     "run_n_minus_one",
@@ -1908,3 +1985,7 @@ __all__ = [
     "sample_two_state_unit_availability",
     "two_state_transition_probabilities",
 ]
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

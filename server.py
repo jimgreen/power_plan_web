@@ -89,6 +89,7 @@ from openpyxl.utils.exceptions import InvalidFileException
 import ai_harness
 import analytics_engine
 import calculation_precheck
+import config
 import estimate
 import file_cache
 import file_ops
@@ -7597,6 +7598,27 @@ PLANNING_STORE = planning_store.PlanningStore()
 USER_STORE = UserStore()
 
 
+def configure_runtime(
+    workspace: str | Path | None = None,
+    scene: str | None = None,
+) -> tuple[Path, str]:
+    """根据入口参数或 config.py 更新服务端运行期 workspace 与默认 scene，并刷新方案存储实例。"""
+    global PLANNING_STORE
+    resolved_workspace, resolved_scene = config.apply_runtime_config(workspace=workspace, scene=scene)
+    if PLANNING_STORE.root != resolved_workspace:
+        PLANNING_STORE = planning_store.PlanningStore(root=resolved_workspace)
+        RESULT_WORKBOOK_HEALTH_CACHE.clear()
+        EVALUATION_PLANNING_RESULT_CACHE.clear()
+        RESULT_DISPLAY_PAYLOAD_CACHE.clear()
+        COMPARISON_WORKBOOK_CACHE.clear()
+        COMPARISON_CURVE_SLICE_CACHE.clear()
+        TASK_RESULT_FILE_LIST_CACHE.clear()
+        FREQUENCY_WORKBOOK_CACHE.clear()
+        WIRE_JSON_RESPONSE_CACHE.clear()
+        analytics_engine.INSIGHTS_MEMORY_CACHE.clear()
+    return resolved_workspace, resolved_scene
+
+
 def build_snapshot(force_reload: bool = False) -> dict:
     """Build a snapshot from CSV files, reloading periodically."""
     return DATA_SOURCE.snapshot(force_reload=force_reload)
@@ -9776,7 +9798,11 @@ def handle_planning_api_path(
                 planning_scheme_list_item_for_user(item, current_user)
                 for item in PLANNING_STORE.list_schemes(visible_username=scheme_visible_filter_for_user(current_user))
             ]
-            return _json_response({"schemes": schemes})
+            return _json_response({
+                "schemes": schemes,
+                "workspace": str(PLANNING_STORE.root),
+                "scene": config.get_scene(),
+            })
         if path == prefix and method == "POST":
             payload = _read_json_body(body)
             return _json_response(
@@ -10745,7 +10771,12 @@ def handle_api_path(path: str, query: str = "", current_user: dict | None = None
         return handle_report_summary(query, current_user=current_user)
     snapshot = build_snapshot()
     routes = {
-        "/api/health": {"ok": True, "timestamp": snapshot["timestamp"]},
+        "/api/health": {
+            "ok": True,
+            "timestamp": snapshot["timestamp"],
+            "workspace": str(config.get_workspace()),
+            "scene": config.get_scene(),
+        },
         "/api/overview": snapshot,
     }
     if path not in routes:
@@ -11584,7 +11615,14 @@ class PowerPlanThreadingHTTPServerV6(PowerPlanThreadingHTTPServer):
         super().server_bind()
 
 
-def run(host: str = "127.0.0.1", port: int = 8866) -> None:
+def run(
+    host: str = "127.0.0.1",
+    port: int = 8866,
+    *,
+    workspace: str | Path | None = None,
+    scene: str | None = None,
+) -> None:
+    configure_runtime(workspace=workspace, scene=scene)
     # 启动即后台静默预热求解器能力，彻底避免首次 MCP / 诊断调用阻塞
     _start_solver_capabilities_warmup()
     bind_host = "127.0.0.1" if str(host).strip().lower() == "localhost" else host
@@ -11608,12 +11646,18 @@ def run(host: str = "127.0.0.1", port: int = 8866) -> None:
                 pass
 
 
-def main() -> None:
+def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run the power plan server.")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", default=8866, type=int)
-    args = parser.parse_args()
-    run(args.host, args.port)
+    config.add_workspace_scene_arguments(parser)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = build_arg_parser().parse_args(argv)
+    workspace, scene = config.apply_cli_args(args)
+    run(args.host, args.port, workspace=workspace, scene=scene)
 
 
 if __name__ == "__main__":

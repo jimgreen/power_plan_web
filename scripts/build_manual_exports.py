@@ -8,15 +8,23 @@
 
 from __future__ import annotations
 
+import argparse
 import base64
 import html
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 from pathlib import Path
+
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+import config
 
 _EXPORT_LOCK = threading.Lock()
 
@@ -691,9 +699,24 @@ def build_pdf_bytes(web_root: Path, *, force: bool = False) -> bytes:
             return pdf_bytes
 
 
-if __name__ == "__main__":
-    root = Path(__file__).resolve().parent.parent
+def build_arg_parser() -> argparse.ArgumentParser:
+    """构建软件说明书离线导出构建脚本参数解析器，支持 --workspace 与 --scene。"""
+    parser = argparse.ArgumentParser(description="Build offline HTML and PDF manual exports.")
+    config.add_workspace_scene_arguments(parser)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_arg_parser()
+    args = parser.parse_args(argv)
+    config.apply_cli_args(args)
+    root = config.PROJECT_ROOT
     html_data = build_offline_html(root, force=True)
     print(f"Built offline HTML: {len(html_data):,} bytes")
     pdf_data = build_pdf_bytes(root, force=True)
     print(f"Built PDF: {len(pdf_data):,} bytes")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

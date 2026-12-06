@@ -22,12 +22,13 @@ from xml.etree import ElementTree
 
 from openpyxl import Workbook, load_workbook
 
+import config
 import file_cache
 import file_ops
 
 
-WEB_ROOT = Path(__file__).resolve().parent
-DEFAULT_SCHEME_ROOT = WEB_ROOT / "planning_schemes"
+WEB_ROOT = config.PROJECT_ROOT
+DEFAULT_SCHEME_ROOT = config.get_workspace()
 WORKBOOK_NAME = "parameters.xlsx"
 TIME_SERIES_WORKBOOK_NAME = "time_series.xlsx"
 SCHEME_META_NAME = "scheme_meta.json"
@@ -647,10 +648,11 @@ def archive_strip_root_prefix(member_parts: list[list[str]]) -> str:
 
 @dataclass
 class PlanningStore:
-    root: Path = DEFAULT_SCHEME_ROOT
+    root: Path | None = None
 
     def __post_init__(self) -> None:
-        self.root = Path(self.root).resolve()
+        raw_root = self.root if self.root is not None else config.get_workspace()
+        self.root = Path(raw_root).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
 
     def scheme_dir(self, name: str) -> Path:

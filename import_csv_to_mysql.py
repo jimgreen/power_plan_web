@@ -3,12 +3,15 @@
 
 from __future__ import annotations
 
+import argparse
 import csv
 import sys
 from pathlib import Path
 
+import config as app_config
 
-ROOT = Path(__file__).resolve().parent
+
+ROOT = app_config.PROJECT_ROOT
 DATA_DIR = ROOT / "data"
 SCHEMA_PATH = ROOT / "mysql_schema.sql"
 VENDOR_DIR = ROOT / "vendor"
@@ -155,12 +158,24 @@ def insert_seed_data() -> None:
         connection.close()
 
 
-def main() -> None:
+def build_arg_parser() -> argparse.ArgumentParser:
+    """构建 MySQL 初始化与 CSV 导入入口参数解析器，支持 --workspace 与 --scene。"""
+    parser = argparse.ArgumentParser(description="Initialize MySQL tables and import CSV seed data.")
+    app_config.add_workspace_scene_arguments(parser)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_arg_parser()
+    args = parser.parse_args(argv)
+    workspace, scene = app_config.apply_cli_args(args)
+    server.configure_runtime(workspace=workspace, scene=scene)
     execute_schema()
     insert_seed_data()
-    print("MySQL schema initialized and CSV seed data imported.")
+    print(f"MySQL schema initialized and CSV seed data imported (workspace={workspace}, scene={scene}).")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
 

@@ -3,12 +3,16 @@
 
 from __future__ import annotations
 
+import argparse
+import json
 import math
+from pathlib import Path
 import re
 from typing import Any, Callable
 
 import numpy as np
 
+import config
 import dispatch_milp
 import estimate
 import planning_store
@@ -2966,3 +2970,51 @@ def emit(log: LogSink | None, level: str, message: str, progress: int | None = N
     if progress is not None:
         event["progress"] = progress
     log(event)
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    """构建规划联合优化 CLI 参数解析器，支持 --workspace 与 --scene 参数覆盖。"""
+    parser = argparse.ArgumentParser(description="Run joint equipment-count and dispatch MILP planning optimization.")
+    config.add_workspace_scene_arguments(parser)
+    parser.add_argument(
+        "--workbook",
+        type=Path,
+        default=None,
+        help="可选：显式指定参数工作簿路径（未指定时使用 workspace/scene/parameters.xlsx）",
+    )
+    parser.add_argument(
+        "--horizon-hours",
+        type=int,
+        default=None,
+        help="可选：仅优化前 N 个小时（未指定时默认使用完整 8760 小时）",
+    )
+    parser.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        default=None,
+        help="可选：输出优化结果 JSON 文件路径（未指定时默认写入场景目录下 plan_optimizer_result.json）",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_arg_parser()
+    args = parser.parse_args(argv)
+    workspace, scene = config.apply_cli_args(args)
+    scene_dir = config.resolve_scene_dir(workspace, scene)
+    workbook_path = args.workbook or config.resolve_scene_workbook(workspace, scene)
+    output_path = args.output or (scene_dir / "plan_optimizer_result.json")
+    payload = planning_store.read_workbook(workbook_path, workbook_path.parent.name)
+    result = run_optimization(
+        payload,
+        log=lambda event: print(json.dumps(event, ensure_ascii=False), flush=True),
+        horizon_hours=args.horizon_hours,
+    )
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

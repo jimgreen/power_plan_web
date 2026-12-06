@@ -1,26 +1,33 @@
 from __future__ import annotations
 
+import argparse
+import sys
 from pathlib import Path
-
-from docx import Document
-from docx.enum.text import WD_ALIGN_PARAGRAPH
-from docx.oxml import OxmlElement
-from docx.oxml.ns import qn
-from docx.shared import Cm, Pt
 
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import config
+
+ROOT = config.PROJECT_ROOT
 OUT = ROOT / "output" / "doc"
 SRC = OUT / "model_algorithm_description_equations.md"
 REFERENCE = OUT / "reference_equations.docx"
 
 
 def set_east_asia_font(style, font_name: str) -> None:
+    from docx.oxml.ns import qn
+
     style.font.name = font_name
     style.element.rPr.rFonts.set(qn("w:eastAsia"), font_name)
 
 
 def set_paragraph_style(style, *, font: str, size: int, bold: bool = False) -> None:
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.shared import Pt
+
     set_east_asia_font(style, font)
     style.font.size = Pt(size)
     style.font.bold = bold
@@ -30,6 +37,9 @@ def set_paragraph_style(style, *, font: str, size: int, bold: bool = False) -> N
 
 
 def make_reference_docx() -> None:
+    from docx import Document
+    from docx.shared import Cm
+
     doc = Document()
     section = doc.sections[0]
     section.page_width = Cm(21.0)
@@ -1177,13 +1187,24 @@ $$
 """
 
 
-def main() -> None:
+def build_arg_parser() -> argparse.ArgumentParser:
+    """构建公式文档资源生成工具参数解析器，支持 --workspace 与 --scene。"""
+    parser = argparse.ArgumentParser(description="Generate formula document markdown and reference docx.")
+    config.add_workspace_scene_arguments(parser)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_arg_parser()
+    args = parser.parse_args(argv)
+    config.apply_cli_args(args)
     OUT.mkdir(parents=True, exist_ok=True)
     make_reference_docx()
     SRC.write_text(markdown(), encoding="utf-8")
     print(SRC)
     print(REFERENCE)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

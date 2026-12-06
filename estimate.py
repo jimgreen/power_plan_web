@@ -10,6 +10,7 @@ import math
 from pathlib import Path
 from typing import Any, Callable
 
+import config
 import planning_store
 
 from milp_solver import solve_milp
@@ -487,16 +488,98 @@ def emit(log: LogSink | None, level: str, message: str, progress: int | None = N
     log(event)
 
 
-def main() -> int:
+def _load_planning_result_rows(path: Path) -> list[dict[str, Any]]:
+    """从 JSON 或结果工作簿（.xlsx）中读取规划结果行。"""
+    if path.suffix.lower() == ".json":
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, list):
+            return data
+        if isinstance(data, dict) and isinstance(data.get("planning_result_rows"), list):
+            return data["planning_result_rows"]
+        raise ValueError(f"规划结果 JSON 格式无效: {path}")
+    if path.suffix.lower() == ".xlsx":
+        from openpyxl import load_workbook
+
+        workbook = load_workbook(path, read_only=True, data_only=True)
+        try:
+            sheet_name = "规划结果"
+            if sheet_name not in workbook.sheetnames:
+                raise ValueError(f"结果工作簿缺少「{sheet_name}」工作表: {path}")
+            rows = list(workbook[sheet_name].iter_rows(values_only=True))
+            if not rows:
+                return []
+            headers = [str(value or "").strip() for value in rows[0]]
+            result_rows: list[dict[str, Any]] = []
+            for row in rows[1:]:
+                item: dict[str, Any] = {}
+                for index, header in enumerate(headers):
+                    if not header:
+                        continue
+                    item[header] = row[index] if index < len(row) else None
+                if any(val not in (None, "") for val in item.values()):
+                    result_rows.append(item)
+            return result_rows
+        finally:
+            workbook.close()
+    raise ValueError(f"不支持的规划结果文件格式: {path}")
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    """构建评估调度 CLI 参数解析器，同时兼容原 3 位置参数与 --workspace/--scene 模式。"""
     parser = argparse.ArgumentParser(description="Run fixed-quantity planning MILP evaluation.")
-    parser.add_argument("scheme_workbook", type=Path)
-    parser.add_argument("planning_result_json", type=Path)
-    parser.add_argument("output_json", type=Path)
-    args = parser.parse_args()
-    payload = planning_store.read_workbook(args.scheme_workbook, args.scheme_workbook.parent.name)
-    planning_rows = json.loads(args.planning_result_json.read_text(encoding="utf-8"))
+    config.add_workspace_scene_arguments(parser)
+    parser.add_argument(
+        "--result-file",
+        default="opt_results.xlsx",
+        help="当未提供 planning_result_json 时，默认在场景目录下查找的结果文件名（默认 opt_results.xlsx）",
+    )
+    parser.add_argument(
+        "scheme_workbook",
+        nargs="?",
+        default=None,
+        type=Path,
+        help="可选：方案参数工作簿路径（未指定时由 --workspace 与 --scene 或 config.py 解析）",
+    )
+    parser.add_argument(
+        "planning_result_json",
+        nargs="?",
+        default=None,
+        type=Path,
+        help="可选：规划结果文件路径，支持 .json 或 .xlsx（未指定时从场景目录自动查找）",
+    )
+    parser.add_argument(
+        "output_json",
+        nargs="?",
+        default=None,
+        type=Path,
+        help="可选：评估结果输出 JSON 路径（未指定时默认写入场景目录下的 estimate_result.json）",
+    )
+    return parser
+
+
+def resolve_cli_paths(args: argparse.Namespace) -> tuple[Path, Path, Path, Path, str]:
+    """根据 CLI 参数与 config.py 默认配置解析工作空间、场景名及输入输出文件路径。"""
+    workspace, scene = config.apply_cli_args(args)
+    scene_dir = config.resolve_scene_dir(workspace, scene)
+    scheme_workbook = args.scheme_workbook or config.resolve_scene_workbook(workspace, scene)
+    if args.planning_result_json is not None:
+        planning_result_path = args.planning_result_json
+    else:
+        default_json = scene_dir / "planning_result.json"
+        planning_result_path = default_json if default_json.exists() else (scene_dir / str(args.result_file or "opt_results.xlsx"))
+    output_json = args.output_json or (scene_dir / "estimate_result.json")
+    return scheme_workbook, planning_result_path, output_json, workspace, scene
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_arg_parser()
+    args = parser.parse_args(argv)
+    scheme_workbook, planning_result_path, output_json, _workspace, _scene = resolve_cli_paths(args)
+    payload = planning_store.read_workbook(scheme_workbook, scheme_workbook.parent.name)
+    planning_rows = _load_planning_result_rows(planning_result_path)
     result = run_estimation(payload, planning_rows, log=lambda event: print(json.dumps(event, ensure_ascii=False), flush=True))
-    args.output_json.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+    output_json.parent.mkdir(parents=True, exist_ok=True)
+    output_json.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
     return 0
 
 

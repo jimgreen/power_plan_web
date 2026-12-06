@@ -30,6 +30,7 @@ WEB_ROOT = Path(__file__).resolve().parent
 if str(WEB_ROOT) not in sys.path:
     sys.path.insert(0, str(WEB_ROOT))
 
+import config  # noqa: E402
 import mcp_service  # noqa: E402
 
 MCP_HTTP_PATHS = frozenset({"/mcp", "/api/mcp"})
@@ -43,8 +44,11 @@ def build_mcp_server(
     username: str = "",
     password: str = "",
     bearer_token: str = "",
+    workspace: str | Path | None = None,
+    scene: str | None = None,
 ) -> tuple[mcp_service.PowerPlanMcpServer, str]:
     """依据 mode 构建 MCP 服务实例并返回实际选用的后端模式（http / direct）。"""
+    resolved_workspace, resolved_scene = config.apply_runtime_config(workspace=workspace, scene=scene)
     clean_mode = (mode or "auto").strip().lower()
     if clean_mode not in {"auto", "http", "direct"}:
         raise ValueError(f"不支持的运行模式: {mode}，可选 auto / http / direct")
@@ -63,6 +67,7 @@ def build_mcp_server(
     os.environ.setdefault("POWER_PLAN_DISABLE_VENV_BOOTSTRAP", "1")
     import server  # noqa: E402
 
+    server.configure_runtime(workspace=resolved_workspace, scene=resolved_scene)
     return mcp_service.PowerPlanMcpServer(mcp_service.DirectServerAdapter(server)), "direct"
 
 
@@ -226,7 +231,7 @@ def run_streamable_http(
                 pass
 
 
-def main() -> None:
+def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Power Plan MCP Server (Streamable HTTP / stdio)")
     parser.add_argument(
         "--transport",
@@ -246,7 +251,13 @@ def main() -> None:
     parser.add_argument("--username", default=os.environ.get("POWER_PLAN_USERNAME", ""))
     parser.add_argument("--password", default=os.environ.get("POWER_PLAN_PASSWORD", ""))
     parser.add_argument("--token", default=os.environ.get("POWER_PLAN_MCP_TOKEN", ""))
-    args = parser.parse_args()
+    config.add_workspace_scene_arguments(parser)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = build_arg_parser().parse_args(argv)
+    workspace, scene = config.apply_cli_args(args)
 
     mcp_srv, actual_mode = build_mcp_server(
         mode=args.mode,
@@ -254,9 +265,13 @@ def main() -> None:
         username=args.username,
         password=args.password,
         bearer_token=args.token,
+        workspace=workspace,
+        scene=scene,
     )
     if args.transport == "stdio":
-        sys.stderr.write(f"[PowerPlan MCP] stdio ready (backend={actual_mode}, tools={mcp_srv.tool_count()})\n")
+        sys.stderr.write(
+            f"[PowerPlan MCP] stdio ready (backend={actual_mode}, workspace={workspace}, scene={scene}, tools={mcp_srv.tool_count()})\n"
+        )
         sys.stderr.flush()
         run_stdio(mcp_srv)
     else:
