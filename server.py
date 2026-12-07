@@ -11656,6 +11656,141 @@ def run(
                 pass
 
 
+def _load_web_daemon_helper():
+    """优先动态加载工作区父级公共模块 D:\\codex\\web_daemon.py，缺失时回退到内置实现。"""
+    import importlib.util
+    import subprocess
+
+    shared_path = WEB_ROOT.parent / "web_daemon.py"
+    if shared_path.is_file():
+        try:
+            spec = importlib.util.spec_from_file_location("_codex_shared_web_daemon", str(shared_path))
+            if spec is not None and spec.loader is not None:
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                if callable(getattr(mod, "maybe_daemonize", None)):
+                    return mod.maybe_daemonize
+        except Exception:
+            pass
+
+    daemon_child_env = "_SCADA_WEB_DAEMON_CHILD"
+
+    def _env_truthy(name: str) -> bool:
+        return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+    def _in_test_runner() -> bool:
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            return True
+        if "unittest" in sys.modules:
+            main_mod = sys.modules.get("__main__")
+            main_file = str(getattr(main_mod, "__file__", "") or "").lower()
+            if "unittest" in main_file or "pytest" in main_file:
+                return True
+        return False
+
+    def _is_interactive_console() -> bool:
+        if _in_test_runner():
+            return False
+        try:
+            return bool(
+                sys.stdin is not None and hasattr(sys.stdin, "isatty") and sys.stdin.isatty()
+                and sys.stdout is not None and hasattr(sys.stdout, "isatty") and sys.stdout.isatty()
+            )
+        except Exception:
+            return False
+
+    def _fallback_maybe_daemonize(
+        service_name: str,
+        *,
+        module: str | None = None,
+        script: str | os.PathLike[str] | None = None,
+        argv: list[str] | None = None,
+        cwd: str | os.PathLike[str] | None = None,
+        log_dir: str | os.PathLike[str] | None = None,
+        url_hint: str = "",
+        extra_env: dict[str, str] | None = None,
+        wait_seconds: float = 0.8,
+    ) -> tuple[bool, list[str]]:
+        raw = list(sys.argv[1:] if argv is None else argv)
+        cleaned: list[str] = []
+        explicit_daemon = False
+        explicit_foreground = False
+        for token in raw:
+            if token in {"--daemon", "--background"}:
+                explicit_daemon = True
+            elif token == "--foreground":
+                explicit_foreground = True
+            else:
+                cleaned.append(token)
+        if any(flag in cleaned for flag in ("-h", "--help", "--version")):
+            return False, cleaned
+        if os.environ.get(daemon_child_env) == "1":
+            return False, cleaned
+        if explicit_foreground or _env_truthy("SCADA_FOREGROUND"):
+            return False, cleaned
+        if not (explicit_daemon or _env_truthy("SCADA_DAEMON") or _is_interactive_console()):
+            return False, cleaned
+
+        work_dir = Path(cwd).resolve() if cwd is not None else WEB_ROOT
+        target_log_dir = Path(log_dir).resolve() if log_dir is not None else (work_dir / "logs")
+        target_log_dir.mkdir(parents=True, exist_ok=True)
+        stdout_path = target_log_dir / f"{service_name}.stdout.log"
+        stderr_path = target_log_dir / f"{service_name}.stderr.log"
+        pid_path = target_log_dir / f"{service_name}.pid"
+
+        if module:
+            cmd = [sys.executable, "-X", "utf8", "-B", "-m", module, *cleaned]
+        else:
+            target_script = Path(script).resolve() if script is not None else Path(__file__).resolve()
+            cmd = [sys.executable, "-X", "utf8", "-B", str(target_script), *cleaned]
+
+        child_env = dict(os.environ)
+        child_env[daemon_child_env] = "1"
+        child_env["PYTHONIOENCODING"] = "utf-8"
+        if extra_env:
+            child_env.update({str(k): str(v) for k, v in extra_env.items()})
+
+        if os.name == "nt":
+            flags = (
+                getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+                | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+                | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+            )
+            popen_kwargs: dict[str, object] = {"creationflags": flags, "close_fds": True}
+        else:
+            popen_kwargs = {"start_new_session": True, "close_fds": True}
+
+        with open(stdout_path, "ab") as out_fp, open(stderr_path, "ab") as err_fp:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(work_dir),
+                env=child_env,
+                stdin=subprocess.DEVNULL,
+                stdout=out_fp,
+                stderr=err_fp,
+                **popen_kwargs,
+            )
+
+        deadline = time.monotonic() + max(0.2, float(wait_seconds))
+        while time.monotonic() < deadline:
+            rc = proc.poll()
+            if rc is not None:
+                raise SystemExit(rc if rc != 0 else 1)
+            time.sleep(0.05)
+
+        try:
+            pid_path.write_text(f"{proc.pid}\n", encoding="utf-8")
+        except OSError:
+            pass
+        print(
+            f"[后台运行] {service_name} 已脱离终端启动 (PID={proc.pid}) | 日志: {stdout_path}",
+            flush=True,
+        )
+        return True, cleaned
+
+    return _fallback_maybe_daemonize
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run the power plan server.")
     parser.add_argument(
@@ -11674,7 +11809,17 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> None:
-    args = build_arg_parser().parse_args(argv)
+    maybe_daemonize = _load_web_daemon_helper()
+    daemonized, cleaned_argv = maybe_daemonize(
+        "power_plan_web",
+        script=Path(__file__).resolve(),
+        argv=argv,
+        cwd=WEB_ROOT,
+        log_dir=WEB_ROOT / "logs",
+    )
+    if daemonized:
+        return
+    args = build_arg_parser().parse_args(cleaned_argv)
     workspace, scene = config.apply_cli_args(args, service="web")
     run(args.host, args.port, workspace=workspace, runtime=args.runtime, scene=scene)
 
