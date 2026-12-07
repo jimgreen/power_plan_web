@@ -303,6 +303,77 @@ class PowerPlanMcpTest(unittest.TestCase):
         self.assertEqual(second["id"], 2)
         self.assertEqual(len(second["result"]["tools"]), 31)
 
+    def test_http_daemon_flag_and_stdio_never_daemonizes(self) -> None:
+        import mcp_server
+
+        # 1. streamable-http 模式支持 --daemon / --background 后台脱离，daemonized=True 时直接退出
+        called: list[tuple[tuple, dict]] = []
+
+        def fake_daemonize(*args, **kwargs):
+            called.append((args, kwargs))
+            return True, [t for t in (kwargs.get("argv") or []) if t not in {"--daemon", "--background", "--foreground"}]
+
+        with patch.object(mcp_server, "_load_web_daemon_helper", return_value=fake_daemonize), \
+             patch.object(mcp_server, "build_mcp_server") as mock_build:
+            mcp_server.main(["--transport", "streamable-http", "--host", "127.0.0.1", "--port", "8867", "--daemon"])
+            self.assertEqual(len(called), 1)
+            self.assertEqual(called[0][0][0], "power_plan_mcp")
+            self.assertEqual(Path(called[0][1]["script"]).resolve(), Path(mcp_server.__file__).resolve())
+            self.assertIn("--daemon", called[0][1]["argv"])
+            mock_build.assert_not_called()
+
+        # 2. streamable-http 模式传 --foreground 时留前台继续启动
+        called.clear()
+
+        def fake_foreground(*args, **kwargs):
+            called.append((args, kwargs))
+            return False, [t for t in (kwargs.get("argv") or []) if t != "--foreground"]
+
+        fake_srv = object()
+        with patch.object(mcp_server, "_load_web_daemon_helper", return_value=fake_foreground), \
+             patch.object(mcp_server, "build_mcp_server", return_value=(fake_srv, "direct")) as mock_build, \
+             patch.object(mcp_server, "run_streamable_http") as mock_run_http:
+            mcp_server.main(["--transport", "streamable-http", "--host", "127.0.0.1", "--port", "0", "--foreground"])
+            self.assertEqual(len(called), 1)
+            self.assertIn("--foreground", called[0][1]["argv"])
+            mock_build.assert_called_once()
+            mock_run_http.assert_called_once()
+
+        # 3. stdio 模式即使显式传入 --daemon 或 SCADA_DAEMON=1，也严禁调用 daemon 助手
+        with patch.dict(os.environ, {"SCADA_DAEMON": "1"}), \
+             patch.object(mcp_server, "_load_web_daemon_helper") as mock_loader, \
+             patch.object(mcp_server, "build_mcp_server", return_value=(mcp_service.PowerPlanMcpServer(mcp_service.DirectServerAdapter(server)), "direct")), \
+             patch.object(mcp_server, "run_stdio") as mock_run_stdio:
+            mcp_server.main(["--transport", "stdio", "--daemon", "--mode", "direct"])
+            mock_loader.assert_not_called()
+            mock_run_stdio.assert_called_once()
+
+        # 4. 真实子进程验证：stdio + --daemon + SCADA_DAEMON=1 绝不转后台，标准 JSON-RPC 握手正常
+        requests_text = json.dumps({"jsonrpc": "2.0", "id": 7, "method": "ping"}) + "\n"
+        env = dict(os.environ)
+        env["SCADA_DAEMON"] = "1"
+        proc = subprocess.run(
+            [sys.executable, str(WEB_ROOT / "mcp_server.py"), "--transport", "stdio", "--daemon", "--mode", "direct"],
+            input=requests_text,
+            text=True,
+            capture_output=True,
+            timeout=30,
+            encoding="utf-8",
+            env=env,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        resp = json.loads(proc.stdout.strip().splitlines()[0])
+        self.assertEqual(resp["id"], 7)
+        self.assertEqual(resp["result"], {})
+
+        # 5. 启动脚本默认包含 --daemon 且支持 --foreground 留前台
+        bat_text = (WEB_ROOT / "start_mcp.bat").read_text(encoding="utf-8")
+        sh_text = (WEB_ROOT / "start_mcp.sh").read_text(encoding="utf-8")
+        self.assertIn("--daemon", bat_text)
+        self.assertIn("--foreground", bat_text)
+        self.assertIn("--daemon", sh_text)
+        self.assertIn("--foreground", sh_text)
+
 
 if __name__ == "__main__":
     unittest.main()

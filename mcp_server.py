@@ -16,11 +16,14 @@ from __future__ import annotations
 
 import argparse
 import hmac
+import importlib.util
 import json
 import os
 import socket
+import subprocess
 import sys
 import threading
+import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -262,6 +265,146 @@ def run_streamable_http(
                 pass
 
 
+def _load_web_daemon_helper():
+    """优先动态加载工作区父级公共模块 D:\\codex\\web_daemon.py，缺失时回退到内置独立实现。"""
+    for shared_path in (WEB_ROOT.parent / "web_daemon.py", WEB_ROOT / "web_daemon.py"):
+        if shared_path.is_file():
+            try:
+                mod_key = "_codex_shared_web_daemon"
+                mod = sys.modules.get(mod_key)
+                cached = getattr(mod, "__file__", None) if mod is not None else None
+                if mod is None or not cached or Path(cached).resolve() != shared_path.resolve():
+                    spec = importlib.util.spec_from_file_location(mod_key, str(shared_path))
+                    if spec is not None and spec.loader is not None:
+                        loaded = importlib.util.module_from_spec(spec)
+                        sys.modules[mod_key] = loaded
+                        spec.loader.exec_module(loaded)
+                        mod = loaded
+                fn = getattr(mod, "maybe_daemonize", None)
+                if callable(fn):
+                    return fn
+            except Exception:
+                pass
+
+    daemon_child_env = "_SCADA_WEB_DAEMON_CHILD"
+
+    def _env_truthy(name: str) -> bool:
+        return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+    def _in_test_runner() -> bool:
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            return True
+        if "unittest" in sys.modules:
+            main_mod = sys.modules.get("__main__")
+            main_file = str(getattr(main_mod, "__file__", "") or "").lower()
+            if "unittest" in main_file or "pytest" in main_file:
+                return True
+        return False
+
+    def _is_interactive_console() -> bool:
+        if _in_test_runner():
+            return False
+        try:
+            return bool(
+                sys.stdin is not None and hasattr(sys.stdin, "isatty") and sys.stdin.isatty()
+                and sys.stdout is not None and hasattr(sys.stdout, "isatty") and sys.stdout.isatty()
+            )
+        except Exception:
+            return False
+
+    def _fallback_maybe_daemonize(
+        service_name: str,
+        *,
+        module: str | None = None,
+        script: str | os.PathLike[str] | None = None,
+        argv: list[str] | None = None,
+        cwd: str | os.PathLike[str] | None = None,
+        log_dir: str | os.PathLike[str] | None = None,
+        url_hint: str = "",
+        extra_env: dict[str, str] | None = None,
+        wait_seconds: float = 0.8,
+    ) -> tuple[bool, list[str]]:
+        raw = list(sys.argv[1:] if argv is None else argv)
+        cleaned: list[str] = []
+        explicit_daemon = False
+        explicit_foreground = False
+        for token in raw:
+            if token in {"--daemon", "--background"}:
+                explicit_daemon = True
+            elif token == "--foreground":
+                explicit_foreground = True
+            else:
+                cleaned.append(token)
+        if any(flag in cleaned for flag in ("-h", "--help", "--version")):
+            return False, cleaned
+        if os.environ.get(daemon_child_env) == "1":
+            return False, cleaned
+        if explicit_foreground or _env_truthy("SCADA_FOREGROUND"):
+            return False, cleaned
+        if not (explicit_daemon or _env_truthy("SCADA_DAEMON") or _is_interactive_console()):
+            return False, cleaned
+
+        work_dir = Path(cwd).resolve() if cwd is not None else WEB_ROOT
+        target_log_dir = Path(log_dir).resolve() if log_dir is not None else (work_dir / "logs")
+        target_log_dir.mkdir(parents=True, exist_ok=True)
+        stdout_path = target_log_dir / f"{service_name}.stdout.log"
+        stderr_path = target_log_dir / f"{service_name}.stderr.log"
+        pid_path = target_log_dir / f"{service_name}.pid"
+
+        if module:
+            cmd = [sys.executable, "-X", "utf8", "-B", "-m", module, *cleaned]
+        else:
+            target_script = Path(script).resolve() if script is not None else Path(__file__).resolve()
+            cmd = [sys.executable, "-X", "utf8", "-B", str(target_script), *cleaned]
+
+        child_env = dict(os.environ)
+        child_env[daemon_child_env] = "1"
+        child_env["PYTHONIOENCODING"] = "utf-8"
+        if extra_env:
+            child_env.update({str(k): str(v) for k, v in extra_env.items()})
+
+        if os.name == "nt":
+            flags = (
+                getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+                | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+                | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+            )
+            popen_kwargs: dict[str, object] = {"creationflags": flags, "close_fds": True}
+        else:
+            popen_kwargs = {"start_new_session": True, "close_fds": True}
+
+        with open(stdout_path, "ab") as out_fp, open(stderr_path, "ab") as err_fp:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(work_dir),
+                env=child_env,
+                stdin=subprocess.DEVNULL,
+                stdout=out_fp,
+                stderr=err_fp,
+                **popen_kwargs,
+            )
+
+        deadline = time.monotonic() + max(0.2, float(wait_seconds))
+        while time.monotonic() < deadline:
+            rc = proc.poll()
+            if rc is not None:
+                raise SystemExit(rc if rc != 0 else 1)
+            time.sleep(0.05)
+
+        try:
+            pid_path.write_text(f"{proc.pid}\n", encoding="utf-8")
+        except OSError:
+            pass
+        hint = f" | 地址: {url_hint}" if url_hint else ""
+        print(
+            f"[后台运行] {service_name} 已脱离终端启动 (PID={proc.pid}){hint} | 日志: {stdout_path}",
+            flush=True,
+        )
+        return True, cleaned
+
+    return _fallback_maybe_daemonize
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Power Plan MCP Server (Streamable HTTP / stdio)")
     parser.add_argument(
@@ -295,17 +438,49 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--username", default=os.environ.get("POWER_PLAN_USERNAME", ""))
     parser.add_argument("--password", default=os.environ.get("POWER_PLAN_PASSWORD", ""))
     parser.add_argument("--token", default=os.environ.get("POWER_PLAN_MCP_TOKEN", ""))
+    parser.add_argument(
+        "--daemon",
+        "--background",
+        dest="daemon",
+        action="store_true",
+        help="仅非 stdio 传输模式有效：强制转入后台脱离终端运行",
+    )
+    parser.add_argument(
+        "--foreground",
+        dest="foreground",
+        action="store_true",
+        help="强制留在前台运行（便于控制台调试）",
+    )
     config.add_workspace_scene_arguments(parser)
     return parser
 
 
 def main(argv: list[str] | None = None) -> None:
-    args = build_arg_parser().parse_args(argv)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    args = build_arg_parser().parse_args(raw_argv)
     effective_host = (
         args.host
         if (args.host is not None and str(args.host).strip())
         else (os.environ.get("POWER_PLAN_MCP_HOST", "").strip() or None)
     )
+
+    # 仅在非 stdio（如 streamable-http / sse）模式下允许转后台；stdio 模式严禁脱离控制台
+    if args.transport != "stdio":
+        resolved_host = _resolve_mcp_host(effective_host)
+        resolved_port = 0 if args.port == 0 else config.get_port("mcp", override=args.port)
+        url_hint = f"http://{resolved_host}:{resolved_port}/mcp" if resolved_port else f"http://{resolved_host}/mcp"
+        maybe_daemonize = _load_web_daemon_helper()
+        daemonized, _cleaned_argv = maybe_daemonize(
+            "power_plan_mcp",
+            script=Path(__file__).resolve(),
+            argv=raw_argv,
+            cwd=WEB_ROOT,
+            log_dir=WEB_ROOT / "logs",
+            url_hint=url_hint,
+        )
+        if daemonized:
+            return
+
     workspace, scene = config.apply_runtime_config(
         workspace=args.workspace,
         runtime=args.runtime,
