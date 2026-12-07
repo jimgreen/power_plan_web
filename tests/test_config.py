@@ -67,6 +67,12 @@ class ConfigModuleTests(unittest.TestCase):
             config.as_dict(),
             {"workspace": str(Path(config.WORKSPACE).resolve()), "scene": config.SCENE},
         )
+        # 验证同时指定 scene 与 runtime 时目录拼接顺序为 <workspace>/<scene>/<runtime>
+        cfg_combo = config.resolve_config(workspace=Path(config.WORKSPACE), runtime="realtime", scene="qinling")
+        self.assertEqual(cfg_combo.scene_root_dir, (Path(config.WORKSPACE).resolve() / "qinling"))
+        self.assertEqual(cfg_combo.runtime_dir, (Path(config.WORKSPACE).resolve() / "qinling" / "realtime"))
+        self.assertEqual(cfg_combo.scene_dir, (Path(config.WORKSPACE).resolve() / "qinling" / "realtime"))
+        self.assertEqual(cfg_combo.sqldb_dir, (Path(config.WORKSPACE).resolve() / "qinling" / "realtime" / "sqldb"))
 
     def test_override_priority_chain(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
