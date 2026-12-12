@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="precision-dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>增量规划与模型互转 - 考察站风-光-氢-储-柴联合规划系统</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="assets/planning.css?v=20261212-ui-v48">
+  <link rel="stylesheet" href="assets/ui-theme.css?v=20261212-ui-v48">
+  <link rel="stylesheet" href="assets/ai-assistant.css?v=20261212-ui-v48">
+  <link rel="stylesheet" href="assets/incremental.css?v=20261212-ui-v48">
+  <script src="assets/ui-kit.js?v=20261212-ui-v48"></script>
+  <script src="assets/ai-assistant.js?v=20261212-ui-v48"></script>
+</head>
+<body class="incremental-body">
+  <main class="planning-shell incremental-shell">
+    <header class="topbar">
+      <a class="brand" href="index.html">考察站风-光-氢-储-柴联合规划系统</a>
+      <nav class="main-nav" aria-label="主功能导航">
+        <a href="index.html">系统首页</a>
+        <a href="planning.html">参数维护</a>
+        <a href="optimize.html">规划求解</a>
+        <a class="active" href="incremental.html">增量规划</a>
+        <a href="evaluation.html">方案评估</a>
+        <a href="reliability.html">供电可靠性</a>
+        <a href="frequency.html">频率计算</a>
+        <a href="comparison.html">结果对比</a>
+        <a href="tasks.html">任务并发</a>
+      </nav>
+      <div class="user-status" data-auth-user hidden>
+        <strong data-auth-username></strong><em data-auth-role></em>
+        <button type="button" data-logout>退出</button>
+      </div>
+    </header>
+
+    <!-- 单行紧凑核心指标带（34px） -->
+    <section class="inc-kpi-strip" aria-label="增量规划核心指标">
+      <div class="inc-kpi-item">
+        <span class="inc-kpi-label">基准方案</span>
+        <strong id="kpiBaseScheme">—</strong>
+      </div>
+      <div class="inc-kpi-item">
+        <span class="inc-kpi-label">现状 LCOE</span>
+        <strong id="kpiBaseLcoe">—</strong><em>元/kWh</em>
+      </div>
+      <div class="inc-kpi-item">
+        <span class="inc-kpi-label">最优 LCOE</span>
+        <strong id="kpiBestLcoe">—</strong><em>元/kWh</em>
+      </div>
+      <div class="inc-kpi-item">
+        <span class="inc-kpi-label">最大年减碳</span>
+        <strong id="kpiBestCo2">—</strong><em>tCO2</em>
+      </div>
+      <div class="inc-kpi-item">
+        <span class="inc-kpi-label">最快回收</span>
+        <strong id="kpiBestPayback">—</strong><em>年</em>
+      </div>
+      <div class="inc-kpi-item">
+        <span class="inc-kpi-label">增量方案</span>
+        <strong id="kpiVariantCount">0</strong>
+      </div>
+      <div class="inc-kpi-item inc-kpi-status">
+        <span class="inc-kpi-label">任务</span>
+        <strong id="kpiJobState">就绪</strong>
+      </div>
+    </section>
+
+    <section class="workspace incremental-workspace">
+      <!-- 左侧紧凑方案与项目控制栏 -->
+      <aside class="scheme-rail inc-rail" aria-label="基准系统与增量项目管理">
+        <div class="inc-rail-section">
+          <div class="scheme-list-title">
+            <span>基准系统</span>
+            <button id="incRefreshAllBtn" type="button" class="inc-mini-btn">刷新</button>
+          </div>
+          <div class="inc-rail-form">
+            <select id="incSchemeSelect" aria-label="选择已有规划方案"></select>
+            <select id="incResultSelect" aria-label="选择存量结果文件">
+              <option value="">自动识别存量</option>
+            </select>
+            <div class="inc-rail-meta" id="incExistingSourceMeta">—</div>
+          </div>
+        </div>
+
+        <div class="inc-rail-section inc-rail-projects">
+          <div class="scheme-list-title">
+            <span>增量项目</span>
+            <button id="incNewProjectBtn" type="button" class="inc-mini-btn primary">+ 新建</button>
+          </div>
+          <div id="incProjectList" class="inc-list-scroll" role="listbox" aria-label="增量规划项目列表"></div>
+        </div>
+
+        <div class="inc-rail-section inc-rail-bundles">
+          <div class="scheme-list-title">
+            <span>运行模型包</span>
+            <span id="incBundleCount" class="scheme-count-badge">0</span>
+          </div>
+          <div id="incBundleList" class="inc-list-scroll" role="listbox" aria-label="运行模型包列表"></div>
+        </div>
+      </aside>
+
+      <!-- 右侧主工作面板 -->
+      <section class="inc-main-panel">
+        <!-- 单行整合子页签与全局进度条 -->
+        <div class="inc-top-toolbar">
+          <div class="inc-tabs" role="tablist" aria-label="功能视图切换">
+            <button type="button" class="inc-tab active" data-inc-tab="bridge" aria-selected="true">规划 ↔ 运行互转</button>
+            <button type="button" class="inc-tab" data-inc-tab="planning" aria-selected="false">增量规划求解</button>
+            <button type="button" class="inc-tab" data-inc-tab="compare" aria-selected="false">多方案三维对比</button>
+          </div>
+          <div class="inc-toolbar-right">
+            <div id="incJobBar" class="inc-job-bar" hidden>
+              <span id="incJobMessage" class="inc-job-msg">—</span>
+              <div class="inc-progress-track"><div id="incJobFill" class="inc-progress-fill" style="width:0%"></div></div>
+              <span id="incJobPct" class="inc-job-pct">0%</span>
+            </div>
+            <div id="incTabActions" class="inc-tab-actions"></div>
+          </div>
+        </div>
+
+        <!-- Tab 1: 规划 ↔ 运行双向模型转化 -->
+        <section id="paneBridge" class="inc-pane active" data-inc-pane="bridge">
+          <div class="inc-bridge-controls">
+            <div class="inc-bridge-bar">
+              <span class="inc-bar-tag">规划 → 运行</span>
+              <input id="bridgeStationName" type="text" placeholder="站场名称" aria-label="站场名称">
+              <input id="bridgeBundleName" type="text" placeholder="运行模型包名" aria-label="运行模型包名">
+              <button id="btnGenOperation" type="button" class="primary">生成运行模型 / 图形 / 点表</button>
+              <div class="inc-btn-group">
+                <button id="btnExportOpJson" type="button">JSON</button>
+                <button id="btnExportOpSvg" type="button">SVG</button>
+                <button id="btnExportOpCsv" type="button">点表CSV</button>
+                <button id="btnExportOpZip" type="button">ZIP全包</button>
+              </div>
+            </div>
+            <div class="inc-bridge-bar">
+              <span class="inc-bar-tag inc-bar-tag-alt">运行 → 规划</span>
+              <input id="bridgeTargetScheme" type="text" placeholder="新规划基础方案名" aria-label="目标规划方案名">
+              <select id="bridgeTemplateScheme" aria-label="时序模板方案">
+                <option value="">默认8760模板</option>
+              </select>
+              <label class="inc-inline-check"><input id="bridgeOverwrite" type="checkbox"><span>覆盖</span></label>
+              <label class="inc-inline-check"><input id="bridgeAutoInc" type="checkbox" checked><span>建增量项目</span></label>
+              <button id="btnOpToPlan" type="button" class="primary">由当前运行模型生成规划基础模型</button>
+              <label class="inc-file-btn" title="导入外部运行模型 JSON 或点表 CSV（先预览再生成）">
+                导入JSON/CSV
+                <input id="bridgeUploadFile" type="file" accept=".json,.csv" hidden>
+              </label>
+              <div class="inc-btn-group">
+                <button id="btnTplJson" type="button" title="下载标准运行模型 JSON 模板">模板JSON</button>
+                <button id="btnTplCsv" type="button" title="下载标准四遥点表 CSV 模板">模板CSV</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="inc-bridge-split">
+            <section class="inc-card inc-topo-card">
+              <div class="inc-card-head">
+                <h2>一次接线与能量拓扑图</h2>
+                <div class="inc-card-meta" id="bridgeSummaryMeta">—</div>
+              </div>
+              <div id="bridgeTopologyHost" class="inc-topo-host"></div>
+            </section>
+
+            <section class="inc-card inc-points-card">
+              <div class="inc-card-head">
+                <div class="inc-sub-pills" id="bridgeRightViewTabs">
+                  <button type="button" class="active" data-bridge-right="points">四遥点表</button>
+                  <button type="button" data-bridge-right="devices">运行设备台账</button>
+                </div>
+                <div class="inc-point-filters">
+                  <select id="bridgeSignalFilter" aria-label="信号类型筛选">
+                    <option value="">全部四遥</option>
+                    <option value="YC">YC 遥测</option>
+                    <option value="YX">YX 遥信</option>
+                    <option value="YK">YK 遥控</option>
+                    <option value="YT">YT 遥调</option>
+                  </select>
+                  <input id="bridgePointSearch" type="search" placeholder="筛选设备/点号..." aria-label="筛选点表">
+                  <button id="bridgeClearDevFilter" type="button" class="inc-mini-btn" hidden>清除节点</button>
+                </div>
+              </div>
+              <div id="bridgePointsHost" class="inc-table-scroll"></div>
+            </section>
+          </div>
+        </section>
+
+        <!-- Tab 2: 增量规划配置与求解 -->
+        <section id="panePlanning" class="inc-pane" data-inc-pane="planning" hidden>
+          <div class="inc-scenario-strip">
+            <label class="inc-param-cell"><span>项目名称</span><input id="incProjectName" type="text"></label>
+            <label class="inc-param-cell"><span>负荷倍数</span><input id="scLoadScale" type="number" step="0.05" min="0.1" max="10" value="1.0"></label>
+            <label class="inc-param-cell"><span>绿电下限(%)</span><input id="scGreenPct" type="number" step="1" min="0" max="100" value="0"></label>
+            <label class="inc-param-cell"><span>柴油单价(万/吨)</span><input id="scDieselPrice" type="number" step="0.05" min="0" value="0"></label>
+            <label class="inc-param-cell"><span>碳排因子(t/t)</span><input id="scCarbonFactor" type="number" step="0.01" min="0" value="3.15"></label>
+            <label class="inc-param-cell"><span>可靠年数</span><input id="scRelYears" type="number" step="5" min="5" max="500" value="20"></label>
+            <label class="inc-inline-check"><input id="scFreqEnabled" type="checkbox"><span>频率安全</span></label>
+            <label class="inc-inline-check"><input id="scRunRel" type="checkbox" checked><span>可靠校核</span></label>
+            <div class="inc-scenario-actions">
+              <span id="incConfigDirtyTag" class="inc-status-pill inc-status-pending" hidden>未保存</span>
+              <button id="btnSaveIncProject" type="button">保存配置</button>
+              <button id="btnRunBaseline" type="button" title="工况与存量一致时秒级复用现成结果">评估现状基准</button>
+              <button id="btnForceBaseline" type="button" title="强制重新求解现状基准">重算基准</button>
+              <button id="btnRunOptimize" type="button" class="primary">启动增量规划求解</button>
+              <button id="btnDeleteProject" type="button" class="danger">删除项目</button>
+            </div>
+          </div>
+
+          <div class="inc-planning-split">
+            <section class="inc-card inc-devices-card">
+              <div class="inc-card-head">
+                <h2>存量设备与扩建边界配置</h2>
+                <div class="inc-card-meta" id="incDeviceSummaryMeta">—</div>
+              </div>
+              <div id="incDeviceTableHost" class="inc-table-scroll"></div>
+            </section>
+
+            <section class="inc-card inc-opt-result-card">
+              <div class="inc-card-head">
+                <h2>增量规划最优解 vs 现状系统</h2>
+                <div class="inc-card-meta" id="incOptMeta">—</div>
+              </div>
+              <div id="incOptCompareHost" class="inc-table-scroll"></div>
+            </section>
+          </div>
+        </section>
+
+        <!-- Tab 3: 多增量方案（人工可修改）安全性 / 低碳性 / 经济性三维对比 -->
+        <section id="paneCompare" class="inc-pane" data-inc-pane="compare" hidden>
+          <div class="inc-compare-toolbar">
+            <div class="inc-compare-left">
+              <button id="btnAddVariant" type="button" class="primary">+ 新建人工增量方案</button>
+              <select id="incPresetSelect" aria-label="一键添加预设扩建方案">
+                <option value="">+ 快捷预设方案...</option>
+              </select>
+              <button id="btnCloneOptVariant" type="button">复制最优解微调</button>
+              <button id="btnEvalPendingVariants" type="button" title="仅评估待算/已修改的方案，跳过已评估方案">评估待算/已改</button>
+              <button id="btnEvalAllVariants" type="button" title="强制重新评估全部方案">全部重算</button>
+              <button id="btnToggleDeltaMode" type="button" aria-pressed="true">显示 Δ / %</button>
+            </div>
+            <div class="inc-compare-right">
+              <div class="inc-sub-pills" id="compareViewSwitch">
+                <button type="button" class="active" data-cmp-view="table">三维指标表</button>
+                <button type="button" data-cmp-view="charts">雷达 + Pareto 图</button>
+                <button type="button" data-cmp-view="capacity">增量装机与成本</button>
+              </div>
+              <button id="btnExportCompareCsv" type="button">导出 CSV</button>
+            </div>
+          </div>
+
+          <div class="inc-compare-grid">
+            <!-- 上半区：人工增量方案台数矩阵（表内无缝直接编辑 Δq） -->
+            <section class="inc-card inc-variant-editor-card">
+              <div class="inc-card-head">
+                <h2>人工增量方案配置（编辑新增台数 Δq）</h2>
+                <div class="inc-card-meta" id="incVariantMatrixMeta">—</div>
+              </div>
+              <div id="incVariantMatrixHost" class="inc-table-scroll"></div>
+            </section>
+
+            <!-- 下半区：三维变化对比表 / 雷达与 Pareto / 装机与成本图 -->
+            <section class="inc-card inc-3d-analysis-card">
+              <div class="inc-card-head">
+                <div class="inc-sub-pills" id="compareDimFilter">
+                  <button type="button" class="active" data-dim-filter="all">全部三维</button>
+                  <button type="button" data-dim-filter="safety">安全性</button>
+                  <button type="button" data-dim-filter="low_carbon">低碳性</button>
+                  <button type="button" data-dim-filter="economy">经济性</button>
+                </div>
+                <div class="inc-card-meta" id="incAnalysisMeta">—</div>
+              </div>
+              <div id="inc3dTableView" class="inc-table-scroll"></div>
+              <div id="inc3dChartsView" class="inc-charts-split" hidden>
+                <div class="inc-chart-box">
+                  <div class="inc-chart-title">安全性 / 低碳性 / 经济性三维雷达评估</div>
+                  <canvas id="incRadarCanvas"></canvas>
+                </div>
+                <div class="inc-chart-box">
+                  <div class="inc-chart-title">
+                    <span>经济-低碳 / 经济-安全 权衡分布</span>
+                    <select id="incParetoMode" aria-label="权衡图纵轴">
+                      <option value="co2">横轴: 新增投资 / 纵轴: 年减碳量</option>
+                      <option value="green">横轴: LCOE / 纵轴: 绿电占比</option>
+                      <option value="safety">横轴: LCOE / 纵轴: 供电可靠率</option>
+                    </select>
+                  </div>
+                  <canvas id="incParetoCanvas"></canvas>
+                </div>
+              </div>
+              <div id="inc3dCapacityView" class="inc-charts-split" hidden>
+                <div class="inc-chart-box">
+                  <div class="inc-chart-title">各方案相对现状新增装机容量对比</div>
+                  <canvas id="incCapBarCanvas"></canvas>
+                </div>
+                <div class="inc-chart-box">
+                  <div class="inc-chart-title">新增投资与年化成本变化对比 (万元)</div>
+                  <canvas id="incCostBarCanvas"></canvas>
+                </div>
+              </div>
+            </section>
+          </div>
+        </section>
+      </section>
+    </section>
+  </main>
+
+  <script src="assets/i18n.js?v=20261212-ui-v48"></script>
+  <script src="assets/auth.js?v=20261212-ui-v48"></script>
+  <script src="assets/page_state.js?v=20261212-ui-v48"></script>
+  <script src="assets/incremental.js?v=20261212-ui-v48"></script>
+</body>
+</html>

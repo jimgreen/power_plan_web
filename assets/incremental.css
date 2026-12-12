@@ -1,0 +1,953 @@
+/* 增量规划与规划↔运行模型互转工作台样式（全量绑定 ui-theme.css 主题令牌） */
+
+body.incremental-body {
+  font-size: 13px;
+  overflow: hidden;
+}
+
+.incremental-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* 顶部单行紧凑指标条（34px） */
+.inc-kpi-strip {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  height: 34px;
+  min-height: 34px;
+  padding: 0 10px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-color);
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.inc-kpi-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 0 12px;
+  border-right: 1px solid var(--border-color);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.inc-kpi-item:last-child {
+  border-right: 0;
+  margin-left: auto;
+}
+
+.inc-kpi-label {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.inc-kpi-item strong {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.inc-kpi-item em {
+  font-style: normal;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.inc-kpi-status strong {
+  color: var(--accent);
+}
+
+/* 主双栏工作区 100vh 高度链 */
+.incremental-workspace {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 0;
+  padding: 6px;
+  overflow: hidden;
+}
+
+.inc-rail {
+  width: 248px;
+  min-width: 190px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-card);
+  padding: 8px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.inc-rail-section {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-height: 0;
+}
+
+.inc-rail-projects {
+  flex: 1.1;
+  min-height: 0;
+}
+
+.inc-rail-bundles {
+  flex: 0.9;
+  min-height: 0;
+  border-top: 1px solid var(--border-color);
+  padding-top: 6px;
+}
+
+.inc-rail-form {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.inc-rail-form select {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  font-size: 12.5px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-input);
+  color: var(--text-primary);
+}
+
+.inc-rail-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.inc-list-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.inc-list-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  cursor: pointer;
+  text-align: left;
+  font-size: 12px;
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+
+.inc-list-item:hover {
+  background: var(--table-hover);
+  border-color: var(--border-strong);
+}
+
+.inc-list-item.active {
+  background: var(--bg-selected);
+  border-color: var(--accent-border);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.inc-list-item-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.inc-list-item-title {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.inc-list-item-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.inc-item-del {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.inc-item-del:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.inc-mini-btn {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11.5px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.inc-mini-btn.primary {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+/* 右侧主工作面板 */
+.inc-main-panel {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-left: 6px;
+  overflow: hidden;
+}
+
+.inc-top-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-card);
+  flex-shrink: 0;
+}
+
+.inc-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.inc-tab {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.inc-tab:hover {
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+}
+
+.inc-tab.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.inc-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.inc-job-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--accent-border);
+  font-size: 11.5px;
+}
+
+.inc-job-msg {
+  max-width: 240px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-primary);
+}
+
+.inc-progress-track {
+  width: 72px;
+  height: 6px;
+  border-radius: 99px;
+  background: var(--bg-input);
+  overflow: hidden;
+}
+
+.inc-progress-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 220ms ease-out;
+}
+
+.inc-job-pct {
+  font-family: var(--font-mono);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* 主视图切换区 */
+.inc-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow: hidden;
+}
+
+.inc-pane[hidden] {
+  display: none !important;
+}
+
+/* 通用工程面板卡片 */
+.inc-card {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-card);
+  overflow: hidden;
+}
+
+.inc-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border-color);
+  flex-shrink: 0;
+}
+
+.inc-card-head h2 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.inc-card-meta {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.inc-table-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+/* Tab 1: 规划 ↔ 运行双向转换 */
+.inc-bridge-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-card);
+  flex-shrink: 0;
+}
+
+.inc-bridge-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.inc-bar-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.inc-bar-tag-alt {
+  background: var(--ok-soft);
+  border-color: var(--ok);
+  color: var(--ok);
+}
+
+.inc-bridge-bar input[type="text"],
+.inc-bridge-bar select {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  min-width: 130px;
+}
+
+.inc-bridge-bar button,
+.inc-file-btn,
+.inc-scenario-actions button,
+.inc-compare-toolbar button {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.inc-bridge-bar button.primary,
+.inc-scenario-actions button.primary,
+.inc-compare-toolbar button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--text-on-accent);
+}
+
+.inc-scenario-actions button.danger {
+  background: var(--danger-soft);
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.inc-btn-group {
+  display: inline-flex;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.inc-inline-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.inc-bridge-split {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(420px, 1.05fr) minmax(420px, 0.95fr);
+  gap: 6px;
+  overflow: hidden;
+}
+
+.inc-topo-host {
+  flex: 1;
+  min-height: 0;
+  padding: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+  background: var(--bg-input);
+}
+
+.inc-topo-host svg {
+  width: 100%;
+  height: auto;
+  max-height: 100%;
+  display: block;
+}
+
+/* 一次接线拓扑 SVG 全面绑定主题变量（自动适配全部浅色与深色主题） */
+.inc-topo-host .topo-canvas-bg {
+  fill: var(--bg-canvas);
+}
+
+.inc-topo-host .topo-grid-line {
+  stroke: var(--chart-grid);
+}
+
+.inc-topo-host .topo-title {
+  fill: var(--text-primary);
+}
+
+.inc-topo-host .topo-card-bg {
+  fill: var(--bg-surface-solid);
+}
+
+.inc-topo-host .topo-label {
+  fill: var(--text-primary);
+}
+
+.inc-topo-host .topo-cap {
+  fill: var(--text-primary);
+}
+
+.inc-topo-host .topo-sub {
+  fill: var(--text-muted);
+}
+
+.inc-topo-host .topo-breaker,
+.inc-topo-host .topo-bus-pill {
+  fill: var(--bg-surface-solid);
+}
+
+.inc-topo-host .topo-node-expanded .topo-card-bg {
+  stroke-width: 2.4;
+}
+
+.inc-topo-host .topo-node.selected rect:first-child {
+  stroke-width: 3;
+  filter: drop-shadow(0 0 8px var(--accent));
+}
+
+.inc-sub-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.inc-sub-pills button {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.inc-sub-pills button.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.inc-point-filters {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.inc-point-filters select,
+.inc-point-filters input {
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+/* Tab 2: 增量规划配置与求解 */
+.inc-scenario-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-card);
+  flex-shrink: 0;
+}
+
+.inc-param-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.inc-param-cell input {
+  height: 26px;
+  width: 78px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+#incProjectName {
+  width: 150px;
+  font-family: var(--font-sans);
+}
+
+.inc-scenario-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+
+.inc-planning-split {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(480px, 1.35fr) minmax(320px, 0.65fr);
+  gap: 6px;
+  overflow: hidden;
+}
+
+/* Tab 3: 多方案三维对比 */
+.inc-compare-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-card);
+  flex-shrink: 0;
+}
+
+.inc-compare-left,
+.inc-compare-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.inc-compare-left select {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.inc-compare-grid {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: minmax(175px, 0.36fr) minmax(240px, 0.64fr);
+  gap: 6px;
+  overflow: hidden;
+}
+
+/* 高密度数据表格（单元格垂直居中 + 内嵌控件去独立边框） */
+.inc-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.inc-table th,
+.inc-table td {
+  vertical-align: middle;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border-color);
+  border-right: 1px solid var(--border-color);
+  text-align: left;
+  white-space: nowrap;
+  height: 28px;
+}
+
+.inc-table th:last-child,
+.inc-table td:last-child {
+  border-right: 0;
+}
+
+.inc-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--table-head);
+  color: var(--text-secondary);
+  font-weight: 600;
+  font-size: 11.5px;
+}
+
+.inc-table tbody tr:nth-child(even) td {
+  background: var(--table-stripe);
+}
+
+.inc-table tbody tr:hover td {
+  background: var(--table-hover);
+}
+
+.inc-table td.num,
+.inc-table th.num {
+  text-align: right;
+  font-family: var(--font-mono);
+}
+
+/* 表格内嵌编辑单元格：无缝铺满、无独立外边框 */
+.inc-table td.inc-cell-input {
+  padding: 0;
+}
+
+.inc-table td.inc-cell-input input,
+.inc-table td.inc-cell-input select {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  text-align: right;
+  outline: none;
+}
+
+.inc-table td.inc-cell-input input:hover {
+  background: var(--table-hover) !important;
+}
+
+.inc-table td.inc-cell-input input:focus {
+  box-shadow: inset 0 0 0 1.5px var(--accent) !important;
+  background: var(--bg-selected) !important;
+}
+
+.inc-table td.inc-cell-input input:invalid {
+  box-shadow: inset 0 0 0 1.5px var(--danger) !important;
+  background: var(--danger-soft) !important;
+}
+
+/* 维度分组标题行 */
+.inc-dim-row td {
+  background: var(--bg-elevated) !important;
+  color: var(--accent);
+  font-weight: 700;
+  font-size: 12px;
+  letter-spacing: 0.02em;
+}
+
+/* 语义徽章与 Δ/% 标签 */
+.inc-sig-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.inc-sig-YC { background: var(--info-soft); color: var(--info); }
+.inc-sig-YX { background: var(--warn-soft); color: var(--warn); }
+.inc-sig-YK { background: var(--danger-soft); color: var(--danger); }
+.inc-sig-YT { background: var(--ok-soft); color: var(--ok); }
+
+.inc-delta-tag {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-family: var(--font-mono);
+}
+
+.inc-delta-good {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.inc-delta-bad {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.inc-delta-flat {
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+}
+
+.inc-col-head-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.inc-col-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.inc-col-btn {
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.inc-col-btn:hover {
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.inc-col-btn.danger:hover {
+  border-color: var(--danger);
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.inc-status-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.inc-status-ok { background: var(--ok-soft); color: var(--ok); }
+.inc-status-pending { background: var(--warn-soft); color: var(--warn); }
+
+/* Canvas 图表区 */
+.inc-charts-split {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  padding: 8px;
+  overflow: hidden;
+}
+
+.inc-charts-split[hidden] {
+  display: none !important;
+}
+
+.inc-chart-box {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 8px;
+}
+
+.inc-chart-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: 6px;
+  flex-shrink: 0;
+}
+
+.inc-chart-title select {
+  height: 22px;
+  padding: 0 6px;
+  font-size: 11.5px;
+  border-radius: 4px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-input);
+  color: var(--text-primary);
+}
+
+.inc-chart-box canvas {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.inc-empty {
+  padding: 20px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+
+@media (max-width: 1080px) {
+  .inc-bridge-split,
+  .inc-planning-split,
+  .inc-charts-split {
+    grid-template-columns: 1fr;
+  }
+}

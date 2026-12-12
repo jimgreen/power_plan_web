@@ -77,7 +77,7 @@ class PowerPlanMcpTest(unittest.TestCase):
         )
         self.assertEqual(status_list, 200)
         tools = json.loads(body_list.decode("utf-8"))["result"]["tools"]
-        self.assertEqual(len(tools), 31)
+        self.assertEqual(len(tools), 41)
 
         allowed_modules = {
             "system",
@@ -92,6 +92,8 @@ class PowerPlanMcpTest(unittest.TestCase):
             "sensitivity",
             "compare",
             "report",
+            "bridge",
+            "incremental",
         }
         names = set()
         for tool in tools:
@@ -239,7 +241,7 @@ class PowerPlanMcpTest(unittest.TestCase):
 
                 st_pl, _, raw_pl = self._post_mcp({"jsonrpc": "2.0", "id": 22, "method": "prompts/list"})
                 self.assertEqual(st_pl, 200)
-                self.assertEqual(len(json.loads(raw_pl.decode("utf-8"))["result"]["prompts"]), 3)
+                self.assertEqual(len(json.loads(raw_pl.decode("utf-8"))["result"]["prompts"]), 4)
 
                 st_pg, _, raw_pg = self._post_mcp(
                     {
@@ -301,7 +303,7 @@ class PowerPlanMcpTest(unittest.TestCase):
         self.assertEqual(first["id"], 1)
         self.assertEqual(first["result"]["serverInfo"]["name"], "power-plan-mcp")
         self.assertEqual(second["id"], 2)
-        self.assertEqual(len(second["result"]["tools"]), 31)
+        self.assertEqual(len(second["result"]["tools"]), 41)
 
     def test_http_daemon_flag_and_stdio_never_daemonizes(self) -> None:
         import mcp_server
@@ -373,6 +375,151 @@ class PowerPlanMcpTest(unittest.TestCase):
         self.assertIn("--foreground", bat_text)
         self.assertIn("--daemon", sh_text)
         self.assertIn("--foreground", sh_text)
+
+    def test_bridge_and_incremental_mcp_tools_closed_loop(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            ws = Path(tmp_dir) / "mcp_ws"
+            ws.mkdir(parents=True)
+            orig_store = server.PLANNING_STORE
+            server.PLANNING_STORE = planning_store.PlanningStore(root=ws)
+            try:
+                server.PLANNING_STORE.create_scheme("mcp_base")
+                payload = planning_store.default_payload("mcp_base")
+                for idx, row in enumerate(payload["time_series"]):
+                    h = idx % 24
+                    row["load"] = 100.0 + (20.0 if 8 <= h <= 18 else 0.0)
+                    row["wind_speed"] = 9.0
+                    row["solar_irradiance"] = 700.0 if 10 <= h <= 15 else 0.0
+                payload["diesel_generators"][0].update({"capacity": 100, "power_upper": 100, "power_lower": 10, "cost": 40, "quantity_lower": 2, "quantity_upper": 4})
+                payload["wind_turbines"][0].update({"capacity": 50, "cost": 5, "quantity_lower": 0, "quantity_upper": 4})
+                payload["photovoltaics"][0].update({"capacity": 50, "cost": 3, "quantity_lower": 0, "quantity_upper": 4})
+                payload["planning_parameters"][0].update({
+                    "diesel_price": 1.2,
+                    "preferred_solver": "scipy",
+                    "modeling_interface": "native",
+                    "post_disturbance_power_balance_enabled": 0,
+                    "frequency_security_constraint_enabled": 0,
+                })
+                server.PLANNING_STORE.write_scheme("mcp_base", payload)
+
+                def call_tool(name: str, arguments: dict) -> dict:
+                    st, _h, body = self._post_mcp({
+                        "jsonrpc": "2.0",
+                        "id": 99,
+                        "method": "tools/call",
+                        "params": {"name": name, "arguments": arguments},
+                    })
+                    self.assertEqual(st, 200)
+                    res = json.loads(body.decode("utf-8"))["result"]
+                    return res
+
+                # 1. 规划 → 运行
+                r_op = call_tool("powerplan_bridge_planning_to_operation", {"scheme": "mcp_base", "bundle_name": "b1"})
+                self.assertFalse(r_op.get("isError"))
+                op_data = r_op["structuredContent"]
+                self.assertEqual(op_data["bundle_name"], "b1")
+                self.assertGreater(op_data["point_count"], 5)
+
+                # 2. 查询运行模型与点表（按 YC 筛选）
+                r_get = call_tool("powerplan_bridge_list_or_get", {"scheme": "mcp_base", "bundle_name": "b1", "signal_type": "YC"})
+                self.assertFalse(r_get.get("isError"))
+                self.assertTrue(all(p["signal_type"] == "YC" for p in r_get["structuredContent"]["point_table"]))
+
+                # 3. 运行 → 规划（自动建增量项目）
+                r_plan = call_tool(
+                    "powerplan_bridge_operation_to_planning",
+                    {
+                        "source_scheme": "mcp_base",
+                        "bundle_name": "b1",
+                        "target_scheme": "mcp_from_op",
+                        "template_scheme": "mcp_base",
+                        "create_incremental_project": True,
+                    },
+                )
+                self.assertFalse(r_plan.get("isError"))
+                self.assertEqual(r_plan["structuredContent"]["scheme"], "mcp_from_op")
+
+                # 4. 保存增量项目、运行现状基准、添加人工方案并批量智能评估
+                r_save = call_tool(
+                    "powerplan_incremental_save_project",
+                    {
+                        "scheme": "mcp_base",
+                        "project_id": "mcp_inc1",
+                        "name": "MCP增量测试",
+                        "scenario": {"horizon_hours": 24, "run_reliability": False},
+                    },
+                )
+                self.assertFalse(r_save.get("isError"))
+
+                r_var = call_tool(
+                    "powerplan_incremental_upsert_variant",
+                    {
+                        "scheme": "mcp_base",
+                        "project_id": "mcp_inc1",
+                        "variant_id": "v_wind",
+                        "name": "加风机2台",
+                        "add_quantities": {"wind_turbines:0": 2},
+                    },
+                )
+                self.assertFalse(r_var.get("isError"))
+
+                r_eval = call_tool(
+                    "powerplan_incremental_run",
+                    {
+                        "scheme": "mcp_base",
+                        "project_id": "mcp_inc1",
+                        "action": "evaluate",
+                        "all": True,
+                        "only_stale": True,
+                        "sync": True,
+                    },
+                )
+                self.assertFalse(r_eval.get("isError"))
+                self.assertEqual(r_eval["structuredContent"]["analysis"]["evaluated_count"], 1)
+
+                # 5. 增量方案导出扩建运行模型 & 固化为正式规划方案
+                r_exp_op = call_tool(
+                    "powerplan_incremental_export_variant",
+                    {"scheme": "mcp_base", "project_id": "mcp_inc1", "variant_id": "v_wind", "target": "operation"},
+                )
+                self.assertFalse(r_exp_op.get("isError"))
+                r_exp_sc = call_tool(
+                    "powerplan_incremental_export_variant",
+                    {
+                        "scheme": "mcp_base",
+                        "project_id": "mcp_inc1",
+                        "variant_id": "v_wind",
+                        "target": "scheme",
+                        "target_scheme": "mcp_wind_solid",
+                    },
+                )
+                self.assertFalse(r_exp_sc.get("isError"))
+                self.assertEqual(r_exp_sc["structuredContent"]["scheme"], "mcp_wind_solid")
+
+                # 6. 高危删除护栏：confirm=false 必须拦截，confirm=true 成功删除
+                r_deny = call_tool(
+                    "powerplan_incremental_delete",
+                    {"scheme": "mcp_base", "project_id": "mcp_inc1", "variant_id": "v_wind", "confirm": False},
+                )
+                self.assertTrue(r_deny.get("isError"))
+
+                r_ok_del = call_tool(
+                    "powerplan_incremental_delete",
+                    {"scheme": "mcp_base", "project_id": "mcp_inc1", "variant_id": "v_wind", "confirm": True},
+                )
+                self.assertFalse(r_ok_del.get("isError"))
+
+                # 7. 新 Prompt workflow_incremental_and_bridge 可正常获取
+                st_p, _hp, body_p = self._post_mcp({
+                    "jsonrpc": "2.0",
+                    "id": 100,
+                    "method": "prompts/get",
+                    "params": {"name": "workflow_incremental_and_bridge", "arguments": {"base_scheme": "mcp_base"}},
+                })
+                self.assertEqual(st_p, 200)
+                self.assertIn("powerplan_incremental_run", body_p.decode("utf-8"))
+            finally:
+                server.PLANNING_STORE = orig_store
 
 
 if __name__ == "__main__":

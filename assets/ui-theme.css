@@ -748,8 +748,8 @@ body .topbar,
 body[data-home-theme] .topbar {
   min-height: var(--topbar-height) !important;
   height: var(--topbar-height) !important;
-  padding: 0 12px !important;
-  gap: 10px !important;
+  padding: 0 10px !important;
+  gap: 8px !important;
   display: flex !important;
   align-items: center !important;
   background: var(--bg-surface) !important;
@@ -766,17 +766,26 @@ body[data-home-theme] .brand,
 .reliability-page .brand {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   color: var(--text-primary) !important;
-  font-size: 14px !important;
+  font-size: 13.5px !important;
   font-weight: 700 !important;
   letter-spacing: 0.01em !important;
   text-shadow: none !important;
   white-space: nowrap;
   flex: 0 1 auto;
   min-width: 0;
+  max-width: 248px;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+@media (max-width: 1480px) {
+  body .brand,
+  body[data-home-theme] .brand,
+  .reliability-page .brand {
+    max-width: 176px;
+  }
 }
 
 .brand::before {
@@ -793,12 +802,11 @@ body[data-home-theme] .main-nav,
 .reliability-page .main-nav {
   display: flex !important;
   align-items: center !important;
-  gap: 4px !important;
+  gap: 2px !important;
   flex: 1 1 auto !important;
   flex-wrap: nowrap !important;
   min-width: 0 !important;
-  overflow-x: auto;
-  overflow-y: hidden;
+  overflow: hidden !important;
   scrollbar-width: none;
 }
 
@@ -814,12 +822,12 @@ body[data-home-theme] .main-nav a,
   justify-content: center !important;
   min-height: 28px !important;
   height: 28px !important;
-  padding: 0 10px !important;
+  padding: 0 7px !important;
   border: 1px solid transparent !important;
   border-radius: var(--radius-btn) !important;
   background: transparent !important;
   color: var(--text-secondary) !important;
-  font-size: 13px !important;
+  font-size: 12.5px !important;
   font-weight: 600 !important;
   box-shadow: none !important;
   text-shadow: none !important;
@@ -829,6 +837,110 @@ body[data-home-theme] .main-nav a,
   overflow: hidden;
   text-overflow: ellipsis;
   transition: background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast) !important;
+}
+
+body .main-nav a.is-nav-raw-hidden {
+  display: none !important;
+}
+
+/* 顶栏 3 组清爽悬停分组导航（总览 / 规划建模 / 评估对比） */
+.topbar-nav-groups {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.topbar-nav-group-btn {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 5px !important;
+  height: 28px !important;
+  min-height: 28px !important;
+  padding: 0 10px !important;
+  border: 1px solid transparent !important;
+  border-radius: var(--radius-btn) !important;
+  background: transparent !important;
+  color: var(--text-secondary) !important;
+  font-size: 12.5px !important;
+  font-weight: 600 !important;
+  cursor: pointer;
+  white-space: nowrap !important;
+  flex: 0 0 auto;
+  transition: background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast) !important;
+}
+
+.topbar-nav-group-btn:hover,
+.topbar-nav-group-btn.is-open {
+  background: var(--bg-subtle) !important;
+  border-color: var(--border-color) !important;
+  color: var(--text-primary) !important;
+}
+
+.topbar-nav-group-btn.active {
+  background: var(--accent-soft) !important;
+  border-color: var(--accent-border) !important;
+  color: var(--accent) !important;
+}
+
+.topbar-nav-group-btn .group-sep {
+  opacity: 0.55;
+}
+
+.topbar-nav-group-btn .group-active-sub {
+  font-weight: 700;
+}
+
+.topbar-nav-group-btn .more-caret {
+  font-size: 10px;
+  opacity: 0.78;
+}
+
+.topbar-nav-group-menu {
+  position: fixed;
+  z-index: 12000;
+  min-width: 172px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface-solid);
+  box-shadow: var(--shadow-popover);
+  backdrop-filter: var(--glass-blur);
+}
+
+.topbar-nav-group-menu[hidden] {
+  display: none !important;
+}
+
+.topbar-nav-group-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  color: var(--text-secondary);
+  text-decoration: none;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.topbar-nav-group-item:hover {
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  border-color: var(--border-color);
+}
+
+.topbar-nav-group-item.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent-border);
 }
 
 body .main-nav a:hover,
@@ -7547,4 +7659,51 @@ body.has-nav-tree-docked.home-page > .home-portal {
     text-shadow: none !important;
   }
 }
+
+/* ==========================================================================
+   顶栏三组悬浮导航最终优先级锁定（防止旧 .main-nav a / button 样式反杀）
+   ========================================================================== */
+html[data-theme] body .topbar .main-nav > a.is-nav-raw-hidden,
+body .topbar .main-nav > a.is-nav-raw-hidden {
+  display: none !important;
+}
+
+html[data-theme] body .topbar .main-nav .topbar-nav-groups {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 6px !important;
+}
+
+html[data-theme] body .topbar .main-nav button.topbar-nav-group-btn {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 5px !important;
+  height: 28px !important;
+  min-height: 28px !important;
+  padding: 0 10px !important;
+  border: 1px solid transparent !important;
+  border-radius: var(--radius-btn) !important;
+  background: transparent !important;
+  color: var(--text-secondary) !important;
+  font-size: 12.5px !important;
+  font-weight: 600 !important;
+  box-shadow: none !important;
+  text-shadow: none !important;
+  cursor: pointer;
+  white-space: nowrap !important;
+}
+
+html[data-theme] body .topbar .main-nav button.topbar-nav-group-btn:hover,
+html[data-theme] body .topbar .main-nav button.topbar-nav-group-btn.is-open {
+  background: var(--bg-subtle) !important;
+  border-color: var(--border-color) !important;
+  color: var(--text-primary) !important;
+}
+
+html[data-theme] body .topbar .main-nav button.topbar-nav-group-btn.active {
+  background: var(--accent-soft) !important;
+  border-color: var(--accent-border) !important;
+  color: var(--accent) !important;
+}
+
 

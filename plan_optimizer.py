@@ -1384,6 +1384,7 @@ def normalized_device_rows(payload: dict[str, Any]) -> dict[str, list[dict[str, 
             quantity_upper = non_negative_int(source.get("quantity_upper"), quantity_lower)
             if quantity_upper < quantity_lower:
                 quantity_upper = quantity_lower
+            quantity_existing = min(quantity_upper, non_negative_int(source.get("quantity_existing"), 0))
             design_life = max(1.0, numeric(source.get("design_life_years"), 20.0))
             cost = max(0.0, numeric(source.get("cost"), 0.0))
             device = {
@@ -1397,6 +1398,7 @@ def normalized_device_rows(payload: dict[str, Any]) -> dict[str, list[dict[str, 
                 "capacity": capacity,
                 "quantity_lower": quantity_lower,
                 "quantity_upper": quantity_upper,
+                "quantity_existing": quantity_existing,
                 "cost": cost,
                 "design_life_years": design_life,
                 "annual_cost": cost / design_life,
@@ -2602,20 +2604,44 @@ def cost_summary_from_solution(model: dict[str, Any], solution: np.ndarray, tota
     # and dispatch selection, so they are not displayed as economic costs.
     variables = model["variables"]
     construction_cost = 0.0
+    existing_annualized_cost = 0.0
+    incremental_construction_cost = 0.0
+    incremental_capex = 0.0
+    has_existing = False
     for devices in model["device_rows"].values():
         for device in devices:
             quantity = int(round(solution[variables[("qty", device["key"], device["index"])]]))
+            existing_qty = int(device.get("quantity_existing", 0) or 0)
+            if existing_qty > 0:
+                has_existing = True
+            added_qty = max(0, quantity - existing_qty)
             construction_cost += quantity * device["annual_cost"]
+            existing_annualized_cost += existing_qty * device["annual_cost"]
+            incremental_construction_cost += added_qty * device["annual_cost"]
+            incremental_capex += added_qty * device["cost"]
     diesel_cost = totals["diesel_consumption"] * model["diesel_price"]
     total_cost = construction_cost + diesel_cost
+    incremental_total_cost = incremental_construction_cost + diesel_cost
     load_energy = totals.get("load_energy", 0.0)
     levelized_cost = total_cost * 10000 / load_energy if load_energy else 0.0
-    return {
+    incremental_levelized_cost = incremental_total_cost * 10000 / load_energy if load_energy else 0.0
+    summary = {
         "annualized_construction_cost": round(construction_cost, 4),
         "annual_diesel_cost": round(diesel_cost, 4),
         "annual_total_cost": round(total_cost, 4),
         "levelized_cost": round(levelized_cost, 6),
     }
+    if has_existing:
+        summary.update(
+            {
+                "existing_annualized_cost": round(existing_annualized_cost, 4),
+                "incremental_construction_cost": round(incremental_construction_cost, 4),
+                "incremental_capex": round(incremental_capex, 4),
+                "incremental_annual_total_cost": round(incremental_total_cost, 4),
+                "incremental_levelized_cost": round(incremental_levelized_cost, 6),
+            }
+        )
+    return summary
 
 
 

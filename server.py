@@ -93,8 +93,10 @@ import config
 import estimate
 import file_cache
 import file_ops
+import incremental_planning
 import mcp_service
 import milp_solver
+import model_bridge
 import plan_optimizer
 import planning_store
 import reliability
@@ -10661,6 +10663,549 @@ def handle_admin_clear_caches(current_user: dict | None = None) -> tuple[int, di
     return _json_response(payload, status=status_code)
 
 
+class IncrementalJobManager:
+    """增量规划后台异步计算管理器（支持现状评估、增量优化与人工方案批量评估）。"""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._jobs: dict[tuple[str, str], dict] = {}
+
+    def snapshot(self, scheme: str, project_id: str) -> dict:
+        key = (str(scheme), str(project_id))
+        with self._lock:
+            job = self._jobs.get(key)
+            if not job:
+                return {"running": False, "status": "idle", "action": "", "progress": 0, "message": "", "logs": [], "error": ""}
+            return {
+                "running": bool(job["running"]),
+                "status": job["status"],
+                "action": job["action"],
+                "progress": int(job["progress"]),
+                "message": job["message"],
+                "logs": list(job["logs"][-40:]),
+                "error": job["error"],
+                "updated_at": job["updated_at"],
+            }
+
+    def start(self, scheme: str, project_id: str, action: str, worker_fn) -> dict:
+        key = (str(scheme), str(project_id))
+        with self._lock:
+            existing = self._jobs.get(key)
+            if existing and existing.get("running"):
+                raise OptimizationStateError("incremental_busy", "当前增量项目已有任务正在运行，请稍候完成后再试")
+            job = {
+                "running": True,
+                "status": "running",
+                "action": action,
+                "progress": 2,
+                "message": f"正在执行：{action}",
+                "logs": [],
+                "error": "",
+                "updated_at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
+            }
+            self._jobs[key] = job
+
+        def log_sink(event: dict) -> None:
+            with self._lock:
+                j = self._jobs.get(key)
+                if not j:
+                    return
+                msg = str(event.get("message") or "").strip()
+                prog = event.get("progress")
+                if prog is not None:
+                    try:
+                        j["progress"] = max(0, min(99, int(prog)))
+                    except (TypeError, ValueError):
+                        pass
+                if msg:
+                    j["message"] = msg
+                    j["logs"].append(
+                        {
+                            "level": str(event.get("level") or "info"),
+                            "message": msg,
+                            "time": datetime.now(timezone.utc).astimezone().strftime("%H:%M:%S"),
+                        }
+                    )
+                    if len(j["logs"]) > 80:
+                        j["logs"] = j["logs"][-80:]
+                j["updated_at"] = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+
+        def runner() -> None:
+            try:
+                worker_fn(log_sink)
+                with self._lock:
+                    j = self._jobs.get(key)
+                    if j:
+                        j["running"] = False
+                        j["status"] = "completed"
+                        j["progress"] = 100
+                        j["message"] = f"{action}已完成"
+                        j["updated_at"] = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+            except Exception as exc:
+                traceback.print_exc()
+                with self._lock:
+                    j = self._jobs.get(key)
+                    if j:
+                        j["running"] = False
+                        j["status"] = "failed"
+                        j["error"] = str(exc)
+                        j["message"] = f"{action}失败：{exc}"
+                        j["logs"].append(
+                            {
+                                "level": "error",
+                                "message": str(exc),
+                                "time": datetime.now(timezone.utc).astimezone().strftime("%H:%M:%S"),
+                            }
+                        )
+                        j["updated_at"] = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+
+        thread = threading.Thread(target=runner, name=f"inc-{project_id}", daemon=True)
+        thread.start()
+        return self.snapshot(scheme, project_id)
+
+
+INCREMENTAL_JOBS = IncrementalJobManager()
+
+
+def handle_bridge_api_path(
+    path: str,
+    method: str,
+    body: bytes = b"",
+    query: str = "",
+    current_user: dict | None = None,
+) -> tuple[int, dict[str, str], bytes]:
+    """处理规划↔运行模型双向转换接口（/api/bridge/*）。"""
+    parsed_path = urlparse(path)
+    if parsed_path.query and not query:
+        query = parsed_path.query
+        path = parsed_path.path
+    params = parse_qs(query)
+
+    try:
+        if path == "/api/bridge/bundles" and method == "GET":
+            scheme = str((params.get("scheme") or [""])[0] or "").strip()
+            if not scheme:
+                return _json_response({"bundles": []})
+            clean = ensure_planning_scheme_access(scheme, current_user)
+            return _json_response({"scheme": clean, "bundles": model_bridge.list_operation_bundles(PLANNING_STORE, clean)})
+
+        if path == "/api/bridge/bundle" and method == "GET":
+            scheme = ensure_planning_scheme_access(str((params.get("scheme") or [""])[0] or ""), current_user)
+            bundle_name = str((params.get("bundle") or [""])[0] or "").strip()
+            bundle = model_bridge.load_operation_bundle(PLANNING_STORE, scheme, bundle_name)
+            return _json_response(bundle)
+
+        if path == "/api/bridge/bundle" and method == "DELETE":
+            scheme = ensure_planning_scheme_access(str((params.get("scheme") or [""])[0] or ""), current_user)
+            bundle_name = str((params.get("bundle") or [""])[0] or "").strip()
+            model_bridge.delete_operation_bundle(PLANNING_STORE, scheme, bundle_name)
+            return _json_response({"ok": True, "scheme": scheme, "bundle_name": bundle_name})
+
+        if path == "/api/bridge/template" and method == "GET":
+            fmt = str((params.get("format") or ["json"])[0] or "json").strip().lower()
+            tpl = model_bridge.sample_operation_template()
+            if fmt == "csv":
+                data = ("\ufeff" + tpl["point_table_csv"]).encode("utf-8")
+                headers = {
+                    "Content-Type": "text/csv; charset=utf-8",
+                    "Content-Disposition": 'attachment; filename="sample_point_table_template.csv"',
+                }
+                return HTTPStatus.OK, headers, data
+            data = json.dumps(tpl["runtime_model"], ensure_ascii=False, indent=2).encode("utf-8")
+            headers = {
+                "Content-Type": "application/json; charset=utf-8",
+                "Content-Disposition": 'attachment; filename="sample_runtime_model_template.json"',
+            }
+            return HTTPStatus.OK, headers, data
+
+        if path == "/api/bridge/preview-import" and method == "POST":
+            payload = _read_json_body(body)
+            preview = model_bridge.preview_operation_import(
+                runtime_model=payload.get("runtime_model") if isinstance(payload.get("runtime_model"), dict) else None,
+                point_table_csv=str(payload.get("point_table_csv") or ""),
+                station_name=str(payload.get("station_name") or "imported_station"),
+            )
+            return _json_response({"ok": True, **preview})
+
+        if path == "/api/bridge/export" and method == "GET":
+            scheme = ensure_planning_scheme_access(str((params.get("scheme") or [""])[0] or ""), current_user)
+            bundle_name = str((params.get("bundle") or [""])[0] or "").strip()
+            fmt = str((params.get("format") or ["zip"])[0] or "zip").strip().lower()
+            bundle = model_bridge.load_operation_bundle(PLANNING_STORE, scheme, bundle_name)
+            safe_ascii = re.sub(r"[^A-Za-z0-9._-]+", "_", bundle_name) or "operation_model"
+            if fmt == "json":
+                data = json.dumps(bundle["runtime_model"], ensure_ascii=False, indent=2).encode("utf-8")
+                headers = {
+                    "Content-Type": "application/json; charset=utf-8",
+                    "Content-Disposition": f'attachment; filename="{safe_ascii}_runtime_model.json"',
+                }
+                return HTTPStatus.OK, headers, data
+            if fmt == "svg":
+                data = str(bundle["topology_svg"]).encode("utf-8")
+                headers = {
+                    "Content-Type": "image/svg+xml; charset=utf-8",
+                    "Content-Disposition": f'attachment; filename="{safe_ascii}_topology.svg"',
+                }
+                return HTTPStatus.OK, headers, data
+            if fmt == "csv":
+                data = ("\ufeff" + model_bridge.point_table_to_csv(list(bundle["point_table"]))).encode("utf-8")
+                headers = {
+                    "Content-Type": "text/csv; charset=utf-8",
+                    "Content-Disposition": f'attachment; filename="{safe_ascii}_point_table.csv"',
+                }
+                return HTTPStatus.OK, headers, data
+            if fmt == "zip":
+                data = model_bridge.build_operation_bundle_zip(bundle)
+                headers = {
+                    "Content-Type": "application/zip",
+                    "Content-Disposition": f'attachment; filename="{safe_ascii}_operation_bundle.zip"',
+                }
+                return HTTPStatus.OK, headers, data
+            raise ValueError("不支持的导出格式，仅支持 json / svg / csv / zip")
+
+        if path == "/api/bridge/planning-to-operation" and method == "POST":
+            payload = _read_json_body(body)
+            scheme = ensure_planning_scheme_access(str(payload.get("scheme") or ""), current_user)
+            result_filename = str(payload.get("result_filename") or "").strip()
+            station_name = str(payload.get("station_name") or scheme).strip()
+            bundle_name = str(payload.get("bundle_name") or "").strip() or None
+            qty_overrides = payload.get("quantity_overrides") if isinstance(payload.get("quantity_overrides"), dict) else None
+            scheme_payload = PLANNING_STORE.read_scheme(scheme)
+
+            planning_rows = None
+            used_result = ""
+            if result_filename:
+                res_path = evaluation_result_path(scheme, result_filename)
+                if res_path.exists():
+                    planning_rows = read_evaluation_planning_result_rows(scheme, result_filename)
+                    used_result = result_filename
+            else:
+                default_opt = optimization_result_workbook_path(scheme)
+                if default_opt.exists():
+                    planning_rows = read_evaluation_planning_result_rows(scheme, default_opt.name)
+                    used_result = default_opt.name
+
+            bundle = model_bridge.planning_to_operation(
+                scheme_payload,
+                scheme_name=scheme,
+                planning_result_rows=planning_rows,
+                quantity_overrides=qty_overrides,
+                result_filename=used_result,
+                station_name=station_name,
+            )
+            saved = model_bridge.save_operation_bundle(PLANNING_STORE, scheme, bundle, bundle_name=bundle_name)
+            return _json_response({**bundle, "saved": saved, "bundle_name": saved["bundle_name"], "scheme": scheme})
+
+        if path == "/api/bridge/operation-to-planning" and method == "POST":
+            payload = _read_json_body(body)
+            target_scheme = ensure_planning_copy_target_access(str(payload.get("target_scheme") or ""), current_user)
+            template_scheme = str(payload.get("template_scheme") or "").strip() or None
+            if template_scheme:
+                template_scheme = ensure_planning_scheme_access(template_scheme, current_user)
+            overwrite = truthy_json_value(payload.get("overwrite"))
+            expansion_headroom = int(payload.get("expansion_headroom") or 10)
+            create_inc_project = truthy_json_value(payload.get("create_incremental_project"))
+
+            runtime_source = None
+            if isinstance(payload.get("runtime_model"), dict):
+                runtime_source = payload["runtime_model"]
+            elif str(payload.get("point_table_csv") or "").strip():
+                runtime_source = model_bridge.parse_point_table_csv_to_runtime_model(
+                    str(payload["point_table_csv"]),
+                    station_name=str(payload.get("station_name") or target_scheme),
+                )
+            else:
+                src_scheme = ensure_planning_scheme_access(str(payload.get("source_scheme") or ""), current_user)
+                src_bundle = str(payload.get("bundle_name") or "").strip()
+                runtime_source = model_bridge.load_operation_bundle(PLANNING_STORE, src_scheme, src_bundle)
+
+            result = model_bridge.create_planning_scheme_from_operation(
+                PLANNING_STORE,
+                runtime_source,
+                target_scheme_name=target_scheme,
+                template_scheme=template_scheme,
+                expansion_headroom=expansion_headroom,
+                overwrite=overwrite,
+                owner_username=new_scheme_owner_for_user(current_user),
+            )
+            created_project = None
+            if create_inc_project:
+                base_info = incremental_planning.extract_baseline_devices(PLANNING_STORE, target_scheme)
+                created_project = incremental_planning.save_project(
+                    PLANNING_STORE,
+                    target_scheme,
+                    {
+                        "id": f"from_op_{datetime.now().strftime('%m%d_%H%M')}",
+                        "name": f"{target_scheme} 增量规划",
+                        "base_scheme": target_scheme,
+                        "base_result": "",
+                        "devices": base_info["devices"],
+                        "scenario": base_info["scenario"],
+                    },
+                )
+            return _json_response({"ok": True, **result, "incremental_project": created_project})
+
+        return _json_response({"error": "not_found", "path": path}, HTTPStatus.NOT_FOUND)
+    except PermissionError as exc:
+        return _json_response({"error": "forbidden", "message": str(exc)}, HTTPStatus.FORBIDDEN)
+    except FileNotFoundError as exc:
+        return _json_response({"error": "not_found", "message": str(exc)}, HTTPStatus.NOT_FOUND)
+    except (ValueError, json.JSONDecodeError) as exc:
+        return _json_response({"error": "bad_request", "message": str(exc)}, HTTPStatus.BAD_REQUEST)
+
+
+def handle_incremental_api_path(
+    path: str,
+    method: str,
+    body: bytes = b"",
+    query: str = "",
+    current_user: dict | None = None,
+) -> tuple[int, dict[str, str], bytes]:
+    """处理增量规划与多增量方案三维对比分析接口（/api/incremental/*）。"""
+    parsed_path = urlparse(path)
+    if parsed_path.query and not query:
+        query = parsed_path.query
+        path = parsed_path.path
+    params = parse_qs(query)
+
+    try:
+        if path == "/api/incremental/baseline-devices" and method == "GET":
+            scheme = ensure_planning_scheme_access(str((params.get("scheme") or [""])[0] or ""), current_user)
+            result_filename = str((params.get("result") or [""])[0] or "").strip()
+            info = incremental_planning.extract_baseline_devices(PLANNING_STORE, scheme, result_filename=result_filename)
+            return _json_response(info)
+
+        if path == "/api/incremental/projects" and method == "GET":
+            scheme = str((params.get("scheme") or [""])[0] or "").strip()
+            if not scheme:
+                return _json_response({"projects": []})
+            clean = ensure_planning_scheme_access(scheme, current_user)
+            return _json_response({"scheme": clean, "projects": incremental_planning.list_projects(PLANNING_STORE, clean)})
+
+        if path == "/api/incremental/project" and method == "GET":
+            scheme = ensure_planning_scheme_access(str((params.get("scheme") or [""])[0] or ""), current_user)
+            project_id = str((params.get("project_id") or [""])[0] or "").strip()
+            view = incremental_planning.load_full_project_view(PLANNING_STORE, scheme, project_id)
+            view["job"] = INCREMENTAL_JOBS.snapshot(scheme, project_id)
+            return _json_response(view)
+
+        if path == "/api/incremental/job-status" and method == "GET":
+            scheme = ensure_planning_scheme_access(str((params.get("scheme") or [""])[0] or ""), current_user)
+            project_id = str((params.get("project_id") or [""])[0] or "").strip()
+            return _json_response({"job": INCREMENTAL_JOBS.snapshot(scheme, project_id)})
+
+        if path == "/api/incremental/export-csv" and method == "GET":
+            scheme = ensure_planning_scheme_access(str((params.get("scheme") or [""])[0] or ""), current_user)
+            project_id = str((params.get("project_id") or [""])[0] or "").strip()
+            view = incremental_planning.load_full_project_view(PLANNING_STORE, scheme, project_id)
+            csv_text = "\ufeff" + incremental_planning.analysis_to_csv(view["analysis"])
+            safe_ascii = re.sub(r"[^A-Za-z0-9._-]+", "_", project_id) or "incremental_analysis"
+            headers = {
+                "Content-Type": "text/csv; charset=utf-8",
+                "Content-Disposition": f'attachment; filename="{safe_ascii}_3d_comparison.csv"',
+            }
+            return HTTPStatus.OK, headers, csv_text.encode("utf-8")
+
+        if path == "/api/incremental/projects" and method == "POST":
+            payload = _read_json_body(body)
+            scheme = ensure_planning_scheme_access(str(payload.get("base_scheme") or payload.get("scheme") or ""), current_user)
+            base_result = str(payload.get("base_result") or "").strip()
+            base_info = incremental_planning.extract_baseline_devices(PLANNING_STORE, scheme, result_filename=base_result)
+            devices = payload.get("devices") if isinstance(payload.get("devices"), list) and payload.get("devices") else base_info["devices"]
+            scenario = incremental_planning.normalize_scenario(payload.get("scenario"), base_info["scenario"])
+
+            project_id = str(payload.get("id") or "").strip()
+            existing_variants = []
+            if project_id:
+                try:
+                    old = incremental_planning.load_project(PLANNING_STORE, scheme, project_id)
+                    existing_variants = list(old.get("variants") or [])
+                except FileNotFoundError:
+                    pass
+
+            saved = incremental_planning.save_project(
+                PLANNING_STORE,
+                scheme,
+                {
+                    "id": project_id,
+                    "name": str(payload.get("name") or f"{scheme} 增量规划").strip(),
+                    "base_scheme": scheme,
+                    "base_result": base_result or base_info["result_filename"],
+                    "devices": devices,
+                    "scenario": scenario,
+                    "variants": payload.get("variants") if isinstance(payload.get("variants"), list) else existing_variants,
+                },
+            )
+            view = incremental_planning.load_full_project_view(PLANNING_STORE, scheme, saved["id"])
+            view["job"] = INCREMENTAL_JOBS.snapshot(scheme, saved["id"])
+            return _json_response({"ok": True, **view})
+
+        if path == "/api/incremental/variants" and method == "POST":
+            payload = _read_json_body(body)
+            scheme = ensure_planning_scheme_access(str(payload.get("scheme") or ""), current_user)
+            project_id = str(payload.get("project_id") or "").strip()
+            variant = incremental_planning.upsert_variant(
+                PLANNING_STORE,
+                scheme,
+                project_id,
+                variant_id=str(payload.get("variant_id") or "").strip() or None,
+                name=str(payload.get("name") or "人工增量方案").strip(),
+                add_quantities=payload.get("add_quantities") if isinstance(payload.get("add_quantities"), dict) else {},
+                kind=str(payload.get("kind") or "manual").strip(),
+                note=str(payload.get("note") or "").strip(),
+            )
+            view = incremental_planning.load_full_project_view(PLANNING_STORE, scheme, project_id)
+            view["job"] = INCREMENTAL_JOBS.snapshot(scheme, project_id)
+            return _json_response({"ok": True, "variant": variant, **view})
+
+        if path == "/api/incremental/run-baseline" and method == "POST":
+            payload = _read_json_body(body)
+            scheme = ensure_planning_scheme_access(str(payload.get("scheme") or ""), current_user)
+            project_id = str(payload.get("project_id") or "").strip()
+            sync_mode = truthy_json_value(payload.get("sync"))
+            force_recompute = truthy_json_value(payload.get("force"))
+            store_ref = PLANNING_STORE
+            if sync_mode:
+                snap = incremental_planning.run_project_baseline(
+                    store_ref, scheme, project_id, force_recompute=force_recompute
+                )
+                view = incremental_planning.load_full_project_view(store_ref, scheme, project_id)
+                return _json_response({"ok": True, "result": snap, **view})
+            job = INCREMENTAL_JOBS.start(
+                scheme,
+                project_id,
+                "现状系统基准评估（强制重算）" if force_recompute else "现状系统基准评估",
+                lambda log_sink: incremental_planning.run_project_baseline(
+                    store_ref, scheme, project_id, log=log_sink, force_recompute=force_recompute
+                ),
+            )
+            return _json_response({"ok": True, "job": job}, HTTPStatus.ACCEPTED)
+
+        if path == "/api/incremental/run-optimize" and method == "POST":
+            payload = _read_json_body(body)
+            scheme = ensure_planning_scheme_access(str(payload.get("scheme") or ""), current_user)
+            project_id = str(payload.get("project_id") or "").strip()
+            sync_mode = truthy_json_value(payload.get("sync"))
+            store_ref = PLANNING_STORE
+            if sync_mode:
+                snap = incremental_planning.run_project_optimization(store_ref, scheme, project_id)
+                view = incremental_planning.load_full_project_view(store_ref, scheme, project_id)
+                return _json_response({"ok": True, "result": snap, **view})
+            job = INCREMENTAL_JOBS.start(
+                scheme,
+                project_id,
+                "增量规划联合优化",
+                lambda log_sink: incremental_planning.run_project_optimization(store_ref, scheme, project_id, log=log_sink),
+            )
+            return _json_response({"ok": True, "job": job}, HTTPStatus.ACCEPTED)
+
+        if path == "/api/incremental/run-evaluate" and method == "POST":
+            payload = _read_json_body(body)
+            scheme = ensure_planning_scheme_access(str(payload.get("scheme") or ""), current_user)
+            project_id = str(payload.get("project_id") or "").strip()
+            variant_id = str(payload.get("variant_id") or "").strip()
+            eval_all = truthy_json_value(payload.get("all"))
+            only_stale = True if "only_stale" not in payload else truthy_json_value(payload.get("only_stale"))
+            sync_mode = truthy_json_value(payload.get("sync"))
+            store_ref = PLANNING_STORE
+
+            def _eval_worker(log_sink=None) -> dict:
+                if eval_all:
+                    return incremental_planning.run_project_batch_eval(
+                        store_ref,
+                        scheme,
+                        project_id,
+                        only_stale=only_stale,
+                        max_workers=2,
+                        log=log_sink,
+                    )
+                incremental_planning.run_project_variant_eval(store_ref, scheme, project_id, variant_id, log=log_sink)
+                return {"evaluated": [variant_id], "skipped": []}
+
+            if sync_mode:
+                batch_info = _eval_worker()
+                view = incremental_planning.load_full_project_view(store_ref, scheme, project_id)
+                return _json_response({"ok": True, "evaluated_variants": batch_info["evaluated"], "skipped_variants": batch_info["skipped"], **view})
+
+            action_label = (
+                "智能批量评估待算/已改方案" if (eval_all and only_stale)
+                else ("全量重算全部增量方案" if eval_all else f"评估增量方案 {variant_id}")
+            )
+            job = INCREMENTAL_JOBS.start(scheme, project_id, action_label, _eval_worker)
+            return _json_response({"ok": True, "job": job}, HTTPStatus.ACCEPTED)
+
+        if path == "/api/incremental/variant-to-operation" and method == "POST":
+            payload = _read_json_body(body)
+            scheme = ensure_planning_scheme_access(str(payload.get("scheme") or ""), current_user)
+            project_id = str(payload.get("project_id") or "").strip()
+            variant_id = str(payload.get("variant_id") or "").strip()
+            project = incremental_planning.load_project(PLANNING_STORE, scheme, project_id)
+            target_var = next((v for v in (project.get("variants") or []) if v.get("id") == variant_id), None)
+            if target_var is None:
+                raise FileNotFoundError(f"增量方案不存在: {variant_id}")
+
+            existing_map = {str(d["id"]): int(d.get("existing_qty") or 0) for d in (project.get("devices") or [])}
+            add_map = target_var.get("add_quantities") or {}
+            total_overrides = {
+                did: existing_map[did] + max(0, int(add_map.get(did) or 0))
+                for did in existing_map
+            }
+            base_payload = PLANNING_STORE.read_scheme(scheme)
+            vname = str(target_var.get("name") or variant_id)
+            bundle_name = str(payload.get("bundle_name") or f"{scheme}_{variant_id}_op").strip()
+            bundle = model_bridge.planning_to_operation(
+                base_payload,
+                scheme_name=scheme,
+                quantity_overrides=total_overrides,
+                existing_quantities=existing_map,
+                station_name=f"{scheme} · {vname}",
+            )
+            saved = model_bridge.save_operation_bundle(PLANNING_STORE, scheme, bundle, bundle_name=bundle_name)
+            return _json_response({"ok": True, **bundle, "saved": saved, "bundle_name": saved["bundle_name"], "scheme": scheme})
+
+        if path == "/api/incremental/variant-to-scheme" and method == "POST":
+            payload = _read_json_body(body)
+            scheme = ensure_planning_scheme_access(str(payload.get("scheme") or ""), current_user)
+            project_id = str(payload.get("project_id") or "").strip()
+            variant_id = str(payload.get("variant_id") or "").strip()
+            target_scheme = ensure_planning_copy_target_access(str(payload.get("target_scheme") or ""), current_user)
+            overwrite = truthy_json_value(payload.get("overwrite"))
+            res = incremental_planning.materialize_variant_as_scheme(
+                PLANNING_STORE,
+                scheme,
+                project_id,
+                variant_id,
+                target_scheme=target_scheme,
+                overwrite=overwrite,
+                owner_username=new_scheme_owner_for_user(current_user),
+            )
+            return _json_response({"ok": True, **res})
+
+        if path == "/api/incremental/project" and method == "DELETE":
+            scheme = ensure_planning_scheme_access(str((params.get("scheme") or [""])[0] or ""), current_user)
+            project_id = str((params.get("project_id") or [""])[0] or "").strip()
+            incremental_planning.delete_project(PLANNING_STORE, scheme, project_id)
+            return _json_response({"ok": True, "scheme": scheme, "project_id": project_id})
+
+        if path == "/api/incremental/variant" and method == "DELETE":
+            scheme = ensure_planning_scheme_access(str((params.get("scheme") or [""])[0] or ""), current_user)
+            project_id = str((params.get("project_id") or [""])[0] or "").strip()
+            variant_id = str((params.get("variant_id") or [""])[0] or "").strip()
+            incremental_planning.delete_variant(PLANNING_STORE, scheme, project_id, variant_id)
+            view = incremental_planning.load_full_project_view(PLANNING_STORE, scheme, project_id)
+            return _json_response({"ok": True, **view})
+
+        return _json_response({"error": "not_found", "path": path}, HTTPStatus.NOT_FOUND)
+    except OptimizationStateError as exc:
+        return _json_response({"error": exc.code, "message": str(exc)}, HTTPStatus.CONFLICT)
+    except PermissionError as exc:
+        return _json_response({"error": "forbidden", "message": str(exc)}, HTTPStatus.FORBIDDEN)
+    except FileNotFoundError as exc:
+        return _json_response({"error": "not_found", "message": str(exc)}, HTTPStatus.NOT_FOUND)
+    except (ValueError, json.JSONDecodeError) as exc:
+        return _json_response({"error": "bad_request", "message": str(exc)}, HTTPStatus.BAD_REQUEST)
+
+
 def handle_api_path(path: str, query: str = "", current_user: dict | None = None) -> tuple[int, dict[str, str], bytes]:
     parsed_api_path = urlparse(path)
     if parsed_api_path.query and not query:
@@ -10673,6 +11218,10 @@ def handle_api_path(path: str, query: str = "", current_user: dict | None = None
         return handle_manual_download_api(query_params)
     if path.startswith("/api/planning/"):
         return handle_planning_api_path(path, "GET", b"", current_user=current_user)
+    if path.startswith("/api/bridge/"):
+        return handle_bridge_api_path(path, "GET", b"", query, current_user=current_user)
+    if path.startswith("/api/incremental/"):
+        return handle_incremental_api_path(path, "GET", b"", query, current_user=current_user)
     if path.startswith("/api/comparison/"):
         return handle_comparison_data_api_path(path, query, current_user=current_user)
     if path.startswith("/api/reliability/"):
@@ -10952,6 +11501,7 @@ ALLOWED_ROOT_HTML_PAGES = frozenset(
         "login.html",
         "register.html",
         "sensitivity.html",
+        "incremental.html",
         "report.html",
         "manual.html",
     }
@@ -11479,6 +12029,18 @@ class PowerPlanHandler(BaseHTTPRequestHandler):
             )
             self._send(status, headers, response_body)
             return
+        if parsed.path.startswith("/api/bridge/"):
+            status, headers, response_body = safe_api_call(
+                lambda: handle_bridge_api_path(parsed.path, "POST", body, parsed.query, current_user=current_user)
+            )
+            self._send(status, headers, response_body)
+            return
+        if parsed.path.startswith("/api/incremental/"):
+            status, headers, response_body = safe_api_call(
+                lambda: handle_incremental_api_path(parsed.path, "POST", body, parsed.query, current_user=current_user)
+            )
+            self._send(status, headers, response_body)
+            return
         if parsed.path == "/api/evaluation/control":
             status, headers, response_body = safe_api_call(
                 lambda: handle_control_path(parsed.path, body, current_user=current_user)
@@ -11563,6 +12125,18 @@ class PowerPlanHandler(BaseHTTPRequestHandler):
         if parsed.path.startswith("/api/planning/"):
             status, headers, response_body = safe_api_call(
                 lambda: handle_planning_api_path(parsed.path, "DELETE", b"", current_user=current_user)
+            )
+            self._send(status, headers, response_body)
+            return
+        if parsed.path.startswith("/api/bridge/"):
+            status, headers, response_body = safe_api_call(
+                lambda: handle_bridge_api_path(parsed.path, "DELETE", b"", parsed.query, current_user=current_user)
+            )
+            self._send(status, headers, response_body)
+            return
+        if parsed.path.startswith("/api/incremental/"):
+            status, headers, response_body = safe_api_call(
+                lambda: handle_incremental_api_path(parsed.path, "DELETE", b"", parsed.query, current_user=current_user)
             )
             self._send(status, headers, response_body)
             return

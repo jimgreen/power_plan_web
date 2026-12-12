@@ -135,6 +135,10 @@ class DirectServerAdapter:
                 status, _headers, resp_body = self._server.handle_control_path(path, body, current_user=user)
             elif path.startswith("/api/planning/"):
                 status, _headers, resp_body = self._server.handle_planning_api_path(path, "POST", body, current_user=user)
+            elif path.startswith("/api/bridge/"):
+                status, _headers, resp_body = self._server.handle_bridge_api_path(path, "POST", body, query, current_user=user)
+            elif path.startswith("/api/incremental/"):
+                status, _headers, resp_body = self._server.handle_incremental_api_path(path, "POST", body, query, current_user=user)
             elif path.startswith("/api/evaluation/"):
                 status, _headers, resp_body = self._server.handle_evaluation_results_api_path(
                     path, "POST", body, query, current_user=user
@@ -153,6 +157,10 @@ class DirectServerAdapter:
         elif clean_method == "DELETE":
             if path.startswith("/api/planning/"):
                 status, _headers, resp_body = self._server.handle_planning_api_path(path, "DELETE", b"", current_user=user)
+            elif path.startswith("/api/bridge/"):
+                status, _headers, resp_body = self._server.handle_bridge_api_path(path, "DELETE", b"", query, current_user=user)
+            elif path.startswith("/api/incremental/"):
+                status, _headers, resp_body = self._server.handle_incremental_api_path(path, "DELETE", b"", query, current_user=user)
             else:
                 raise McpBackendError(f"不支持的 DELETE 路由: {path}", status=404, code="not_found")
         else:
@@ -1510,6 +1518,223 @@ class PowerPlanMcpServer:
             handler=self._tool_report_insights,
         )
 
+        # ---- 规划 ↔ 运行双向模型转化（bridge）----
+        self.register_tool(
+            module="bridge",
+            action="list_or_get",
+            title="查询运行模型包与四遥点表",
+            description="列出指定规划方案下已生成的全部运行模型包，或读取单个运行模型包的摘要、设备台账、拓扑图结构及筛选后的 SCADA 四遥点表（YC/YX/YK/YT）。",
+            risk_level="read_only",
+            input_schema={
+                "type": "object",
+                "required": ["scheme"],
+                "properties": {
+                    "scheme": {"type": "string", "description": "规划方案名称"},
+                    "bundle_name": {"type": "string", "description": "可选：指定运行模型包名；留空则列出全部模型包"},
+                    "signal_type": {"type": "string", "enum": ["", "YC", "YX", "YK", "YT"], "default": "", "description": "可选：按四遥信号类型筛选点表"},
+                    "point_limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 120, "description": "返回点表条数上限（防上下文溢出）"},
+                    "include_svg": {"type": "boolean", "default": False, "description": "是否附带完整 topology_svg 矢量源码"},
+                },
+                "additionalProperties": False,
+            },
+            handler=self._tool_bridge_list_or_get,
+        )
+        self.register_tool(
+            module="bridge",
+            action="planning_to_operation",
+            title="规划方案生成运行模型/图形/点表",
+            description="基于规划方案及可选结果工作簿（或显式台数覆盖），自动生成并持久化运行设备模型（runtime_model）、一次接线拓扑图（topology_graph/SVG）与标准 SCADA 四遥点表（含 IEC 104 IOA 与 Modbus 地址）。",
+            risk_level="write",
+            input_schema={
+                "type": "object",
+                "required": ["scheme"],
+                "properties": {
+                    "scheme": {"type": "string", "description": "源规划方案名称"},
+                    "result_filename": {"type": "string", "description": "可选：规划结果文件名（如 opt_results.xlsx）"},
+                    "station_name": {"type": "string", "description": "可选：站场显示名称"},
+                    "bundle_name": {"type": "string", "description": "可选：保存的运行模型包名称"},
+                    "quantity_overrides": {"type": "object", "description": "可选：显式台数覆盖映射，键为 'device_key:index'，值为非负整数台数"},
+                },
+                "additionalProperties": False,
+            },
+            handler=self._tool_bridge_planning_to_operation,
+        )
+        self.register_tool(
+            module="bridge",
+            action="operation_to_planning",
+            title="运行模型逆向生成规划基础模型",
+            description="从已保存运行模型包、外部运行模型 JSON 或四遥点表 CSV 逆向聚合设备规格与存量台数，生成标准规划基础方案并可选自动初始化增量规划项目；支持 preview_only=true 仅预览解析结果不落盘。",
+            risk_level="write",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "source_scheme": {"type": "string", "description": "从已有运行模型包转换时的源方案名"},
+                    "bundle_name": {"type": "string", "description": "从已有运行模型包转换时的模型包名"},
+                    "runtime_model": {"type": "object", "description": "可选：直接传入的外部运行模型 JSON 对象"},
+                    "point_table_csv": {"type": "string", "description": "可选：直接传入的 SCADA 四遥点表 CSV 文本"},
+                    "station_name": {"type": "string", "description": "可选：外部导入时的站场名称"},
+                    "target_scheme": {"type": "string", "description": "目标规划基础方案名称（preview_only=false 时必填）"},
+                    "template_scheme": {"type": "string", "description": "可选：复用其 8760h 气象与负荷时序的模板方案名"},
+                    "expansion_headroom": {"type": "integer", "minimum": 0, "maximum": 100, "default": 10, "description": "默认扩建台数上限裕度"},
+                    "overwrite": {"type": "boolean", "default": False, "description": "目标方案已存在时是否允许覆盖"},
+                    "create_incremental_project": {"type": "boolean", "default": True, "description": "生成后是否自动初始化对应的增量规划项目"},
+                    "preview_only": {"type": "boolean", "default": False, "description": "设为 true 时仅预览解析设备与存量台数，不写入磁盘"},
+                },
+                "additionalProperties": False,
+            },
+            handler=self._tool_bridge_operation_to_planning,
+        )
+        self.register_tool(
+            module="bridge",
+            action="delete_bundle",
+            title="删除运行模型包",
+            description="永久删除指定规划方案下的某个运行模型包（含模型/图形/点表文件），必须显式传 confirm=true。",
+            risk_level="destructive",
+            input_schema={
+                "type": "object",
+                "required": ["scheme", "bundle_name", "confirm"],
+                "properties": {
+                    "scheme": {"type": "string", "description": "规划方案名称"},
+                    "bundle_name": {"type": "string", "description": "待删除的运行模型包名称"},
+                    "confirm": {"type": "boolean", "description": "必须为 true 才会执行删除"},
+                },
+                "additionalProperties": False,
+            },
+            handler=self._tool_bridge_delete_bundle,
+        )
+
+        # ---- 增量规划与多方案三维对比（incremental）----
+        self.register_tool(
+            module="incremental",
+            action="get_or_list",
+            title="查询增量规划项目、存量设备与三维对比分析",
+            description="读取已有系统的存量设备清单（baseline_devices）、列出全部增量规划项目（list）、获取单个项目的安全性/低碳性/经济性三维 Δ/% 对比分析（project）或查询后台任务状态（job_status）。",
+            risk_level="read_only",
+            input_schema={
+                "type": "object",
+                "required": ["scheme"],
+                "properties": {
+                    "scheme": {"type": "string", "description": "基准规划方案名称"},
+                    "mode": {
+                        "type": "string",
+                        "enum": ["list", "baseline_devices", "project", "job_status"],
+                        "default": "list",
+                        "description": "查询模式：list / baseline_devices / project / job_status",
+                    },
+                    "project_id": {"type": "string", "description": "mode 为 project 或 job_status 时的项目 ID"},
+                    "result_filename": {"type": "string", "description": "mode=baseline_devices 时可选指定存量结果文件名"},
+                },
+                "additionalProperties": False,
+            },
+            handler=self._tool_incremental_get_or_list,
+        )
+        self.register_tool(
+            module="incremental",
+            action="save_project",
+            title="创建或更新增量规划项目配置",
+            description="基于已有电力能源系统创建或更新增量规划项目，可配置各设备存量台数、扩建上下限及负荷缩放、绿电占比下限、柴油单价、碳排因子与可靠校核参数。",
+            risk_level="write",
+            input_schema={
+                "type": "object",
+                "required": ["scheme"],
+                "properties": {
+                    "scheme": {"type": "string", "description": "基准规划方案名称"},
+                    "project_id": {"type": "string", "description": "可选：项目 ID（留空自动创建）"},
+                    "name": {"type": "string", "description": "项目显示名称"},
+                    "base_result": {"type": "string", "description": "可选：提取存量台数的结果文件名"},
+                    "devices": {"type": "array", "items": {"type": "object"}, "description": "可选：自定义设备存量与扩建边界列表"},
+                    "scenario": {"type": "object", "description": "可选：增量工况覆盖（load_scale / green_power_ratio_lower_pct / diesel_price / carbon_factor_t_per_ton / frequency_security_constraint_enabled / run_reliability / reliability_years / horizon_hours）"},
+                },
+                "additionalProperties": False,
+            },
+            handler=self._tool_incremental_save_project,
+        )
+        self.register_tool(
+            module="incremental",
+            action="run",
+            title="执行增量规划求解或方案评估任务",
+            description="启动现状系统基准评估（baseline，优先秒级复用现成结果）、增量规划 MILP 联合优化（optimize）或人工增量方案单/批量智能评估（evaluate，默认仅算待算/已改方案）。",
+            risk_level="control",
+            input_schema={
+                "type": "object",
+                "required": ["scheme", "project_id", "action"],
+                "properties": {
+                    "scheme": {"type": "string", "description": "基准规划方案名称"},
+                    "project_id": {"type": "string", "description": "增量规划项目 ID"},
+                    "action": {"type": "string", "enum": ["baseline", "optimize", "evaluate"], "description": "执行动作：baseline / optimize / evaluate"},
+                    "variant_id": {"type": "string", "description": "action=evaluate 且非批量时指定的增量方案 ID"},
+                    "all": {"type": "boolean", "default": False, "description": "action=evaluate 时是否批量评估项目方案"},
+                    "only_stale": {"type": "boolean", "default": True, "description": "批量评估时是否仅评估待算/已修改方案（跳过已评方案以提速）"},
+                    "force": {"type": "boolean", "default": False, "description": "action=baseline 时是否强制重新求解而不复用现成结果"},
+                    "sync": {"type": "boolean", "default": False, "description": "是否同步等待计算完成并返回完整三维分析（短窗口或快速复用推荐 true）"},
+                },
+                "additionalProperties": False,
+            },
+            handler=self._tool_incremental_run,
+        )
+        self.register_tool(
+            module="incremental",
+            action="upsert_variant",
+            title="新建或修改人工增量方案配置",
+            description="在增量规划项目中新建或修改人工增量方案（自由调整各设备新增台数 add_quantities），用于后续安全性、低碳性与经济性三维变化对比。",
+            risk_level="write",
+            input_schema={
+                "type": "object",
+                "required": ["scheme", "project_id", "name", "add_quantities"],
+                "properties": {
+                    "scheme": {"type": "string", "description": "基准规划方案名称"},
+                    "project_id": {"type": "string", "description": "增量规划项目 ID"},
+                    "variant_id": {"type": "string", "description": "可选：已有方案 ID（提供则更新，留空则新建）"},
+                    "name": {"type": "string", "description": "增量方案名称"},
+                    "add_quantities": {"type": "object", "description": "各设备新增台数映射，键为 'device_key:index'，值为非负整数 Δq"},
+                    "note": {"type": "string", "description": "可选：方案说明备注"},
+                },
+                "additionalProperties": False,
+            },
+            handler=self._tool_incremental_upsert_variant,
+        )
+        self.register_tool(
+            module="incremental",
+            action="export_variant",
+            title="增量方案导出运行模型或固化为正式规划方案",
+            description="将选定增量方案一键导出为扩建后运行模型/拓扑图/四遥点表（target='operation'，带新增角标），或固化为独立的正式规划方案（target='scheme'）。",
+            risk_level="write",
+            input_schema={
+                "type": "object",
+                "required": ["scheme", "project_id", "variant_id", "target"],
+                "properties": {
+                    "scheme": {"type": "string", "description": "基准规划方案名称"},
+                    "project_id": {"type": "string", "description": "增量规划项目 ID"},
+                    "variant_id": {"type": "string", "description": "增量方案 ID（如 optimal 或人工方案 ID）"},
+                    "target": {"type": "string", "enum": ["operation", "scheme"], "description": "导出目标：operation（运行模型包）或 scheme（正式规划方案）"},
+                    "bundle_name": {"type": "string", "description": "target=operation 时可选指定运行模型包名"},
+                    "target_scheme": {"type": "string", "description": "target=scheme 时必填的目标正式规划方案名称"},
+                    "overwrite": {"type": "boolean", "default": False, "description": "target=scheme 且目标已存在时是否允许覆盖"},
+                },
+                "additionalProperties": False,
+            },
+            handler=self._tool_incremental_export_variant,
+        )
+        self.register_tool(
+            module="incremental",
+            action="delete",
+            title="删除增量规划项目或人工增量方案",
+            description="永久删除指定的增量规划项目（未传 variant_id）或单个增量方案（传 variant_id），必须显式传 confirm=true。",
+            risk_level="destructive",
+            input_schema={
+                "type": "object",
+                "required": ["scheme", "project_id", "confirm"],
+                "properties": {
+                    "scheme": {"type": "string", "description": "基准规划方案名称"},
+                    "project_id": {"type": "string", "description": "增量规划项目 ID"},
+                    "variant_id": {"type": "string", "description": "可选：若提供则仅删除该增量方案；留空则删除整个项目"},
+                    "confirm": {"type": "boolean", "description": "必须为 true 才会执行删除"},
+                },
+                "additionalProperties": False,
+            },
+            handler=self._tool_incremental_delete,
+        )
+
     # =========================================================================
     # 工具实现体
     # =========================================================================
@@ -2129,6 +2354,244 @@ class PowerPlanMcpServer:
                 insights = None
         return {"ok": True, "report": report, "insights": insights}
 
+    # ---- bridge & incremental 工具实现体 ----
+
+    def _tool_bridge_list_or_get(self, args: dict[str, Any], user: dict | None) -> dict[str, Any]:
+        scheme = str(args.get("scheme") or "").strip()
+        if not scheme:
+            raise ValueError("必须指定 scheme")
+        bundle_name = str(args.get("bundle_name") or "").strip()
+        if not bundle_name:
+            return self.adapter.request_json("GET", "/api/bridge/bundles", params={"scheme": scheme}, current_user=user)
+        bundle = self.adapter.request_json(
+            "GET",
+            "/api/bridge/bundle",
+            params={"scheme": scheme, "bundle": bundle_name},
+            current_user=user,
+        )
+        sig_filter = str(args.get("signal_type") or "").strip().upper()
+        limit = max(1, min(500, int(args.get("point_limit") or 120)))
+        pts = list(bundle.get("point_table") or [])
+        if sig_filter:
+            pts = [p for p in pts if str(p.get("signal_type") or "").upper() == sig_filter]
+        out: dict[str, Any] = {
+            "ok": True,
+            "scheme": scheme,
+            "bundle_name": bundle_name,
+            "summary": bundle.get("summary"),
+            "station": (bundle.get("runtime_model") or {}).get("station"),
+            "buses": (bundle.get("runtime_model") or {}).get("buses"),
+            "devices": (bundle.get("runtime_model") or {}).get("devices"),
+            "topology_nodes": (bundle.get("topology_graph") or {}).get("nodes"),
+            "point_total_matched": len(pts),
+            "point_table": pts[:limit],
+            "point_truncated": len(pts) > limit,
+        }
+        if bool(args.get("include_svg", False)):
+            out["topology_svg"] = bundle.get("topology_svg", "")
+        return out
+
+    def _tool_bridge_planning_to_operation(self, args: dict[str, Any], user: dict | None) -> dict[str, Any]:
+        scheme = str(args.get("scheme") or "").strip()
+        if not scheme:
+            raise ValueError("必须指定 scheme")
+        body: dict[str, Any] = {"scheme": scheme}
+        for k in ("result_filename", "station_name", "bundle_name", "quantity_overrides"):
+            if args.get(k) not in (None, ""):
+                body[k] = args[k]
+        res = self.adapter.request_json("POST", "/api/bridge/planning-to-operation", json_body=body, current_user=user)
+        return {
+            "ok": True,
+            "scheme": res.get("scheme", scheme),
+            "bundle_name": res.get("bundle_name"),
+            "summary": res.get("summary"),
+            "saved": res.get("saved"),
+            "point_count": len(res.get("point_table") or []),
+            "device_count": len((res.get("runtime_model") or {}).get("devices") or []),
+        }
+
+    def _tool_bridge_operation_to_planning(self, args: dict[str, Any], user: dict | None) -> dict[str, Any]:
+        if bool(args.get("preview_only", False)):
+            body = {
+                "runtime_model": args.get("runtime_model"),
+                "point_table_csv": args.get("point_table_csv") or "",
+                "station_name": args.get("station_name") or "imported_station",
+            }
+            return self.adapter.request_json("POST", "/api/bridge/preview-import", json_body=body, current_user=user)
+        target_scheme = str(args.get("target_scheme") or "").strip()
+        if not target_scheme:
+            raise ValueError("非预览模式下必须指定 target_scheme")
+        body = {
+            "target_scheme": target_scheme,
+            "source_scheme": args.get("source_scheme") or "",
+            "bundle_name": args.get("bundle_name") or "",
+            "runtime_model": args.get("runtime_model"),
+            "point_table_csv": args.get("point_table_csv") or "",
+            "station_name": args.get("station_name") or target_scheme,
+            "template_scheme": args.get("template_scheme") or "",
+            "expansion_headroom": int(args.get("expansion_headroom") if args.get("expansion_headroom") is not None else 10),
+            "overwrite": bool(args.get("overwrite", False)),
+            "create_incremental_project": bool(args.get("create_incremental_project", True)),
+        }
+        return self.adapter.request_json("POST", "/api/bridge/operation-to-planning", json_body=body, current_user=user)
+
+    def _tool_bridge_delete_bundle(self, args: dict[str, Any], user: dict | None) -> dict[str, Any]:
+        scheme = str(args.get("scheme") or "").strip()
+        bundle_name = str(args.get("bundle_name") or "").strip()
+        if not scheme or not bundle_name:
+            raise ValueError("必须指定 scheme 与 bundle_name")
+        _require_confirm(args, f"删除运行模型包「{scheme}/{bundle_name}」")
+        return self.adapter.request_json(
+            "DELETE",
+            "/api/bridge/bundle",
+            params={"scheme": scheme, "bundle": bundle_name},
+            current_user=user,
+        )
+
+    def _tool_incremental_get_or_list(self, args: dict[str, Any], user: dict | None) -> dict[str, Any]:
+        scheme = str(args.get("scheme") or "").strip()
+        if not scheme:
+            raise ValueError("必须指定 scheme")
+        mode = str(args.get("mode") or "list").strip()
+        if mode == "list":
+            return self.adapter.request_json("GET", "/api/incremental/projects", params={"scheme": scheme}, current_user=user)
+        if mode == "baseline_devices":
+            params = {"scheme": scheme}
+            if args.get("result_filename"):
+                params["result"] = str(args["result_filename"]).strip()
+            return self.adapter.request_json("GET", "/api/incremental/baseline-devices", params=params, current_user=user)
+        project_id = str(args.get("project_id") or "").strip()
+        if not project_id:
+            raise ValueError(f"mode={mode} 时必须指定 project_id")
+        if mode == "job_status":
+            return self.adapter.request_json(
+                "GET",
+                "/api/incremental/job-status",
+                params={"scheme": scheme, "project_id": project_id},
+                current_user=user,
+            )
+        return self.adapter.request_json(
+            "GET",
+            "/api/incremental/project",
+            params={"scheme": scheme, "project_id": project_id},
+            current_user=user,
+        )
+
+    def _tool_incremental_save_project(self, args: dict[str, Any], user: dict | None) -> dict[str, Any]:
+        scheme = str(args.get("scheme") or "").strip()
+        if not scheme:
+            raise ValueError("必须指定 scheme")
+        body: dict[str, Any] = {"base_scheme": scheme}
+        if args.get("project_id"):
+            body["id"] = str(args["project_id"]).strip()
+        for k in ("name", "base_result", "devices", "scenario"):
+            if args.get(k) is not None:
+                body[k] = args[k]
+        return self.adapter.request_json("POST", "/api/incremental/projects", json_body=body, current_user=user)
+
+    def _tool_incremental_run(self, args: dict[str, Any], user: dict | None) -> dict[str, Any]:
+        scheme = str(args.get("scheme") or "").strip()
+        project_id = str(args.get("project_id") or "").strip()
+        action = str(args.get("action") or "").strip()
+        if not scheme or not project_id:
+            raise ValueError("必须指定 scheme 与 project_id")
+        body: dict[str, Any] = {
+            "scheme": scheme,
+            "project_id": project_id,
+            "sync": bool(args.get("sync", False)),
+        }
+        if action == "baseline":
+            body["force"] = bool(args.get("force", False))
+            return self.adapter.request_json("POST", "/api/incremental/run-baseline", json_body=body, current_user=user)
+        if action == "optimize":
+            return self.adapter.request_json("POST", "/api/incremental/run-optimize", json_body=body, current_user=user)
+        if action == "evaluate":
+            eval_all = bool(args.get("all", False))
+            if not eval_all and not str(args.get("variant_id") or "").strip():
+                raise ValueError("action=evaluate 时请提供 variant_id 或设置 all=true")
+            body["all"] = eval_all
+            body["only_stale"] = bool(args.get("only_stale", True))
+            if args.get("variant_id"):
+                body["variant_id"] = str(args["variant_id"]).strip()
+            return self.adapter.request_json("POST", "/api/incremental/run-evaluate", json_body=body, current_user=user)
+        raise ValueError(f"不支持的增量执行动作: {action}")
+
+    def _tool_incremental_upsert_variant(self, args: dict[str, Any], user: dict | None) -> dict[str, Any]:
+        scheme = str(args.get("scheme") or "").strip()
+        project_id = str(args.get("project_id") or "").strip()
+        name = str(args.get("name") or "").strip()
+        if not scheme or not project_id or not name:
+            raise ValueError("必须指定 scheme、project_id 与 name")
+        body: dict[str, Any] = {
+            "scheme": scheme,
+            "project_id": project_id,
+            "name": name,
+            "add_quantities": args.get("add_quantities") if isinstance(args.get("add_quantities"), dict) else {},
+            "note": str(args.get("note") or ""),
+        }
+        if args.get("variant_id"):
+            body["variant_id"] = str(args["variant_id"]).strip()
+        return self.adapter.request_json("POST", "/api/incremental/variants", json_body=body, current_user=user)
+
+    def _tool_incremental_export_variant(self, args: dict[str, Any], user: dict | None) -> dict[str, Any]:
+        scheme = str(args.get("scheme") or "").strip()
+        project_id = str(args.get("project_id") or "").strip()
+        variant_id = str(args.get("variant_id") or "").strip()
+        target = str(args.get("target") or "").strip()
+        if not scheme or not project_id or not variant_id:
+            raise ValueError("必须指定 scheme、project_id 与 variant_id")
+        if target == "operation":
+            body: dict[str, Any] = {"scheme": scheme, "project_id": project_id, "variant_id": variant_id}
+            if args.get("bundle_name"):
+                body["bundle_name"] = str(args["bundle_name"]).strip()
+            res = self.adapter.request_json("POST", "/api/incremental/variant-to-operation", json_body=body, current_user=user)
+            return {
+                "ok": True,
+                "scheme": res.get("scheme", scheme),
+                "bundle_name": res.get("bundle_name"),
+                "summary": res.get("summary"),
+                "saved": res.get("saved"),
+            }
+        if target == "scheme":
+            target_scheme = str(args.get("target_scheme") or "").strip()
+            if not target_scheme:
+                raise ValueError("target=scheme 时必须指定 target_scheme")
+            return self.adapter.request_json(
+                "POST",
+                "/api/incremental/variant-to-scheme",
+                json_body={
+                    "scheme": scheme,
+                    "project_id": project_id,
+                    "variant_id": variant_id,
+                    "target_scheme": target_scheme,
+                    "overwrite": bool(args.get("overwrite", False)),
+                },
+                current_user=user,
+            )
+        raise ValueError(f"不支持的导出目标: {target}")
+
+    def _tool_incremental_delete(self, args: dict[str, Any], user: dict | None) -> dict[str, Any]:
+        scheme = str(args.get("scheme") or "").strip()
+        project_id = str(args.get("project_id") or "").strip()
+        variant_id = str(args.get("variant_id") or "").strip()
+        if not scheme or not project_id:
+            raise ValueError("必须指定 scheme 与 project_id")
+        if variant_id:
+            _require_confirm(args, f"删除增量方案「{scheme}/{project_id}/{variant_id}」")
+            return self.adapter.request_json(
+                "DELETE",
+                "/api/incremental/variant",
+                params={"scheme": scheme, "project_id": project_id, "variant_id": variant_id},
+                current_user=user,
+            )
+        _require_confirm(args, f"删除增量规划项目「{scheme}/{project_id}」")
+        return self.adapter.request_json(
+            "DELETE",
+            "/api/incremental/project",
+            params={"scheme": scheme, "project_id": project_id},
+            current_user=user,
+        )
+
     # =========================================================================
     # MCP Resources & Prompts
     # =========================================================================
@@ -2167,7 +2630,9 @@ class PowerPlanMcpServer:
                 "1. **建方案与备数据**：`powerplan_scheme_create_or_copy` → `powerplan_weather_geocode` → `powerplan_weather_fetch_history` → `powerplan_curve_generate_load`\n"
                 "2. **预检与规划求解**：`powerplan_opt_precheck` → `powerplan_opt_control(action='start')` → `powerplan_opt_status`\n"
                 "3. **安全校核**：`powerplan_weather_apply_extreme_scenario` / `powerplan_reliability_control` / `powerplan_freq_control`\n"
-                "4. **比选与汇总**：`powerplan_sensitivity_generate` → `powerplan_compare_schemes` → `powerplan_report_insights`\n\n"
+                "4. **比选与汇总**：`powerplan_sensitivity_generate` → `powerplan_compare_schemes` → `powerplan_report_insights`\n"
+                "5. **规划↔运行模型互转**：`powerplan_bridge_planning_to_operation`（生成运行模型/拓扑SVG/四遥点表）↔ `powerplan_bridge_operation_to_planning`（逆向生成规划基础模型）\n"
+                "6. **增量规划与三维对比**：`powerplan_incremental_save_project` → `powerplan_incremental_run(action='optimize')` → `powerplan_incremental_upsert_variant` → `powerplan_incremental_run(action='evaluate', all=true)` → `powerplan_incremental_get_or_list(mode='project')` → `powerplan_incremental_export_variant`\n\n"
                 "## 关键指标口径\n"
                 "- **LCOE（元/kWh）**：全生命周期折旧投资 + 运行运维 + 燃料成本 / 年供电量。\n"
                 "- **绿电占比（%）**：实际消纳风光电量 / 全年总用电负荷。\n"
@@ -2246,6 +2711,29 @@ class PowerPlanMcpServer:
                             "1. 先检查基准方案参数与求解结果；\n"
                             "2. 提出合理的 3–5 档扫描序列，确认后调用 `powerplan_sensitivity_generate` 批量排队；\n"
                             "3. 全部算完后调用 `powerplan_sensitivity_summary` 和 `powerplan_compare_schemes` 找出度电成本与绿电占比的拐点并给出定稿建议。"
+                        ),
+                    },
+                }
+            ],
+        )
+        self._prompts["workflow_incremental_and_bridge"] = McpPromptSpec(
+            name="workflow_incremental_and_bridge",
+            description="引导 AI 完成“规划↔运行模型互转 → 增量规划优化 → 人工多方案安全/低碳/经济三维对比 → 扩建后运行模型交付”全闭环。",
+            arguments=[
+                {"name": "base_scheme", "description": "已有电力能源系统基准方案名", "required": True},
+                {"name": "load_scale", "description": "负荷增长倍数（如 1.2）", "required": False},
+            ],
+            builder=lambda a: [
+                {
+                    "role": "user",
+                    "content": {
+                        "type": "text",
+                        "text": (
+                            f"请基于已有电力能源系统「{a.get('base_scheme', '')}」（负荷倍数 {a.get('load_scale', '1.0')}）开展规划↔运行闭环增量规划与三维对比：\n"
+                            "1. 调用 `powerplan_bridge_planning_to_operation` 生成现状系统的运行模型、一次接线拓扑图与四遥点表；\n"
+                            "2. 调用 `powerplan_incremental_save_project` 创建增量项目并配置扩建上下限与负荷增长工况；\n"
+                            "3. 调用 `powerplan_incremental_run(action='optimize')` 求解增量规划最优解，再用 `powerplan_incremental_upsert_variant` 构造 2 组人工备选增量方案并调用 `powerplan_incremental_run(action='evaluate', all=true)` 智能评估；\n"
+                            "4. 调用 `powerplan_incremental_get_or_list(mode='project')` 输出各方案相对现状系统在安全性、低碳性与经济性三大维度的 Δ/% 对比结论，并将推荐方案通过 `powerplan_incremental_export_variant` 导出为扩建后运行模型与正式规划方案。"
                         ),
                     },
                 }
